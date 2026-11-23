@@ -17,8 +17,10 @@
 from __future__ import annotations
 
 from ..domain.result import Candidate, CompositeHint, DiagnosisSnapshot, EvidenceItem
+from ..domain.state import InferenceState, Stage
 from ..graph.repository import KnowledgeRepository
 from ..text.types import SymptomHit
+from .base import Deps, StepNotReady, symptom_hits
 
 # 档内排序权重
 W_PRIMARY = 0.40
@@ -355,3 +357,30 @@ def detect_composite(snapshot: DiagnosisSnapshot) -> CompositeHint | None:
                 discriminators=disc[:4],
             )
     return None
+
+
+# ---- 步骤包装：状态 -> 状态 ----
+
+STEP_NAME = "diagnose"
+
+
+def precheck(state: InferenceState, deps: Deps | None = None) -> None:
+    if not state.evidence:
+        raise StepNotReady("no_evidence", "先 ingest/normalize 得到原子证据")
+
+
+def run(state: InferenceState, deps: Deps) -> InferenceState:
+    """对当前全部证据重算候选，清空所有下游结论。
+
+    ``top is None`` 不视为错误：仍有 ``m+s>=1`` 的线索时可以进入 followup
+    继续问，只有出方步骤才要求 ``top`` 存在。
+    """
+    precheck(state, deps)
+    snapshot = diagnose(symptom_hits(state, deps.repo), deps.repo)
+    return state.model_copy(update={
+        "diagnosis": snapshot,
+        "stage": Stage.DIAGNOSED,
+        "followup": None,
+        "formulas": None,
+        "ancient": None,
+    })

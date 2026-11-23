@@ -13,7 +13,7 @@ class Settings(BaseSettings):
 
     embed_backend: str = "onnx"
     embed_model: str = "BAAI/bge-small-zh-v1.5"
-    embed_onnx_path: str = "./artifacts/bge-small-zh-v1.5.onnx"
+    embed_onnx_path: str = "./artifacts/bge-small-zh-v1.5/model.onnx"
 
     llm_model: str = "kimi-k3.1-pro"
     llm_base_url: str = ""

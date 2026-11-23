@@ -1,0 +1,232 @@
+"""档位辨证（steps.diagnose）的机制锁定。
+
+不依赖真实发布包：用最小 FakeRepo 内联构造证型/原子数据，锁定原型的判据规则：
+
+1. 主症≥2 且 次症≥2 → confirmed；主症 2、次症 0 → suspected；
+   主症 1、次症 0 → excluded，且要给出 missing_for_confirm。
+2. ``match="any"``：析取项（「舌淡或红」）命中其一即满足。
+3. 多模态 cap：同一证据以 ``tongue_model`` 来源进入时按 recognition_cap 打折，
+   t_ratio 低于自述来源。
+"""
+
+from __future__ import annotations
+
+from tcm_inference.domain.result import DiagnosisSnapshot
+from tcm_inference.steps.diagnose import diagnose
+from tcm_inference.text.types import SymptomHit
+
+
+class FakeRepo:
+    """只实现 diagnose 需要的仓储方法。"""
+
+    def __init__(self, *, syndromes, groups=None, atoms=None):
+        self._syndromes = syndromes
+        self._groups = groups or {}
+        self._atoms = atoms or {}
+
+    def meta(self, key):
+        if key == "syndromes":
+            return {
+                "syndromes": self._syndromes,
+                "groups": self._groups,
+                "red_flags": [],
+            }
+        raise KeyError(key)
+
+    def syndromes(self):
+        return self._syndromes
+
+    def atoms(self):
+        return self._atoms
+
+    def atom(self, atom_id):
+        return self._atoms[atom_id]
+
+
+def _atom(atom_id: str, name: str, cap: float = 1.0) -> dict:
+    return {"id": atom_id, "name": name, "recognition_cap": cap}
+
+
+def _item(text: str, *atoms: str) -> dict:
+    return {"text": text, "alternatives": [{"atom": a} for a in atoms]}
+
+
+def _spec(text: str, *atoms: str, match: str = "all") -> dict:
+    spec = {"text": text, "atoms": list(atoms)}
+    if match != "all":
+        spec["match"] = match
+    return spec
+
+
+def _syndrome(
+    *,
+    sid: str = "S-01",
+    name: str = "测试证",
+    primary: list[dict],
+    secondary: list[dict],
+    color: dict,
+    coating: dict,
+    pulse: dict,
+    shape: dict | None = None,
+) -> dict:
+    tongue = {"color": color, "coating": coating}
+    if shape is not None:
+        tongue["shape"] = shape
+    return {
+        "id": sid,
+        "name": name,
+        "primary": primary,
+        "secondary": secondary,
+        "tongue": tongue,
+        "pulse": pulse,
+    }
+
+
+ATOMS = {
+    "L1-S001": _atom("L1-S001", "胃脘痞满"),
+    "L1-S002": _atom("L1-S002", "胃痛"),
+    "L1-S003": _atom("L1-S003", "纳呆"),
+    "L1-S004": _atom("L1-S004", "嗳气"),
+    "L1-S005": _atom("L1-S005", "甲独有次症"),
+    "L1-S006": _atom("L1-S006", "乙独有次症"),
+    "L1-T001": _atom("L1-T001", "舌淡"),
+    "L1-T002": _atom("L1-T002", "舌红"),
+    "L1-T014": _atom("L1-T014", "苔白"),
+    "L1-P001": _atom("L1-P001", "脉细"),
+}
+
+
+def _base_syndrome(**overrides) -> dict:
+    kw = dict(
+        primary=[_item("胃脘痞满", "L1-S001"), _item("胃痛", "L1-S002")],
+        secondary=[_item("纳呆", "L1-S003"), _item("嗳气", "L1-S004")],
+        color=_spec("舌淡", "L1-T001"),
+        coating=_spec("苔白", "L1-T014"),
+        pulse=_spec("脉细", "L1-P001"),
+    )
+    kw.update(overrides)
+    return _syndrome(**kw)
+
+
+def _hit(atom_id: str, name: str, source: str = "text") -> SymptomHit:
+    return SymptomHit(atom_id=atom_id, name=name, source=source, confidence=1.0)
+
+
+def _candidate(snapshot: DiagnosisSnapshot, name: str = "测试证"):
+    for c in snapshot.candidates:
+        if c.name == name:
+            return c
+    raise AssertionError(f"未找到证型 {name}")
+
+
+def test_confirmed_two_primary_two_secondary():
+    repo = FakeRepo(syndromes=[_base_syndrome()], atoms=ATOMS)
+    hits = [
+        _hit("L1-S001", "胃脘痞满"),
+        _hit("L1-S002", "胃痛"),
+        _hit("L1-S003", "纳呆"),
+        _hit("L1-S004", "嗳气"),
+    ]
+
+    snap = diagnose(hits, repo)
+    cand = _candidate(snap)
+
+    assert (cand.m, cand.s) == (2, 2)
+    assert cand.tier == "confirmed"
+    assert snap.top is cand
+    assert cand.missing_for_confirm == []
+
+
+def test_two_primary_zero_secondary_is_suspected():
+    repo = FakeRepo(syndromes=[_base_syndrome()], atoms=ATOMS)
+    hits = [_hit("L1-S001", "胃脘痞满"), _hit("L1-S002", "胃痛")]
+
+    cand = _candidate(diagnose(hits, repo))
+    assert (cand.m, cand.s) == (2, 0)
+    assert cand.tier == "suspected"
+
+
+def test_one_primary_zero_secondary_is_excluded_with_followup():
+    repo = FakeRepo(syndromes=[_base_syndrome()], atoms=ATOMS)
+    hits = [_hit("L1-S001", "胃脘痞满")]
+
+    snap = diagnose(hits, repo)
+    cand = _candidate(snap)
+
+    assert (cand.m, cand.s) == (1, 0)
+    assert cand.tier == "excluded"
+    assert snap.top is None
+    assert cand.missing_for_confirm
+    assert any("主症缺" in t for t in cand.missing_for_confirm)
+    assert any("次症缺" in t for t in cand.missing_for_confirm)
+    # 缺失项要能回灌成原子名，否则追问会变成未知 id
+    unmet = [e for e in cand.evidence if e.kind in ("primary", "secondary") and not e.satisfied]
+    assert any(e.missing for e in unmet)
+
+
+def test_match_any_satisfied_by_one_atom():
+    """「舌淡或红」命中其一即满足，不应要求两个原子同时出现。"""
+    syn = _base_syndrome(
+        primary=[],
+        secondary=[],
+        color=_spec("舌淡或红", "L1-T001", "L1-T002", match="any"),
+    )
+    repo = FakeRepo(syndromes=[syn], atoms=ATOMS)
+
+    cand = _candidate(diagnose([_hit("L1-T001", "舌淡")], repo))
+    color = next(e for e in cand.evidence if e.text == "舌淡或红")
+
+    assert color.satisfied is True
+    assert color.satisfied_by == ["L1-T001"]
+    assert "L1-T002" in color.matched_atoms
+    assert cand.t_ratio > 0
+
+
+def test_multimodal_cap_lowers_t_ratio():
+    """同一舌象证据：多模态来源按 recognition_cap=0.5 打折，t_ratio 低于自述。"""
+    atoms = dict(ATOMS)
+    atoms["L1-T001"] = _atom("L1-T001", "舌淡", cap=0.5)
+    syn = _base_syndrome(primary=[], secondary=[])
+    repo = FakeRepo(syndromes=[syn], atoms=atoms)
+
+    text = _candidate(diagnose([_hit("L1-T001", "舌淡", source="text")], repo))
+    model = _candidate(diagnose([_hit("L1-T001", "舌淡", source="tongue_model")], repo))
+
+    assert text.t_ratio > model.t_ratio
+    assert model.t_ratio == 0.2  # 0.5 / (0.5 + 1.0 + 1.0)
+
+
+def test_composite_requires_close_score_and_exclusive_criteria():
+    """两个证型同分且各有独有未满足项才构成可鉴别的兼证。"""
+    a = _base_syndrome(
+        sid="S-A",
+        name="甲证",
+        secondary=[
+            _item("纳呆", "L1-S003"),
+            _item("嗳气", "L1-S004"),
+            _item("甲独有次症", "L1-S005"),
+        ],
+    )
+    b = _base_syndrome(
+        sid="S-B",
+        name="乙证",
+        secondary=[
+            _item("纳呆", "L1-S003"),
+            _item("嗳气", "L1-S004"),
+            _item("乙独有次症", "L1-S006"),
+        ],
+    )
+    repo = FakeRepo(syndromes=[a, b], atoms=ATOMS)
+    hits = [
+        _hit("L1-S001", "胃脘痞满"),
+        _hit("L1-S002", "胃痛"),
+        _hit("L1-S003", "纳呆"),
+        _hit("L1-S004", "嗳气"),
+    ]
+
+    snap = diagnose(hits, repo)
+    assert [c.tier for c in snap.candidates] == ["confirmed", "confirmed"]
+    assert snap.candidates[0].score == snap.candidates[1].score
+    assert snap.composite is not None
+    assert snap.composite.tie is True
+    assert "乙独有次症" in snap.composite.discriminators

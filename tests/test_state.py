@@ -1,0 +1,31 @@
+from tcm_inference.domain.state import InferenceState, Stage
+from tcm_inference.domain.evidence import Evidence
+
+
+def test_evidence_change_resets_downstream():
+    s = InferenceState.new("s1")
+    s = s.with_evidence(Evidence(atom_id="L1-S001", source="text", confidence=1.0))
+    s = s.model_copy(update={"stage": Stage.FORMULATED, "formulas": object()})
+    s2 = s.with_evidence(Evidence(atom_id="L1-T002", source="doctor", confidence=1.0))
+    assert s2.stage == Stage.NORMALIZED
+    assert s2.formulas is None and s2.diagnosis is None
+    assert s2.audit[-1].reason == "evidence_change"
+
+
+def test_same_atom_overwrites_without_duplicating_evidence():
+    s = InferenceState.new("s1")
+    s = s.with_evidence(Evidence(atom_id="L1-T002", source="tongue_model", confidence=0.6))
+    s = s.with_evidence(Evidence(atom_id="L1-T002", source="doctor", confidence=1.0,
+                                 corrected_from="tongue_model"))
+    assert len(s.evidence) == 1
+    assert s.evidence["L1-T002"].source == "doctor"
+    assert s.evidence["L1-T002"].confidence == 1.0
+    assert [e.step for e in s.audit] == ["ingest", "ingest"]
+    assert len(s.audit) == 2
+
+
+def test_with_evidence_is_immutable():
+    s0 = InferenceState.new("s1")
+    s1 = s0.with_evidence(Evidence(atom_id="L1-S001", source="text", confidence=1.0))
+    assert s0.evidence == {} and s0.audit == [] and s0.stage == Stage.CREATED
+    assert len(s1.evidence) == 1 and len(s1.audit) == 1

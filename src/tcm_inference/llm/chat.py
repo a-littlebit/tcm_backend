@@ -80,6 +80,27 @@ class _OpenAIChat:
         ) from last_exc
 
 
+def chat_kwargs(settings: Settings) -> dict:
+    """``ChatOpenAI`` 的构造参数（不含 api_key），便于单测断言。
+
+    默认带 ``extra_body={"enable_thinking": False}``：思考模式在 2C2G 上会把
+    completion token 放大到不可接受（实测一次原子识别 1848 token），且结构化
+    输出不需要推理过程。需要思考时显式设 ``TCM_LLM_DISABLE_THINKING=false``。
+    """
+    kwargs: dict = {
+        "model": settings.llm_model,
+        "temperature": 0,
+        "max_retries": 0,
+        "timeout": 60,
+    }
+    if settings.llm_disable_thinking:
+        kwargs["extra_body"] = {"enable_thinking": False}
+    base_url = settings.llm_base_url.strip()
+    if base_url:
+        kwargs["base_url"] = base_url
+    return kwargs
+
+
 def build_chat(settings: Settings) -> StructuredChat:
     """按 Settings 构造真实客户端；缺 key 时立刻抛 :class:`LLMUnavailable`。"""
     api_key = os.getenv(settings.llm_api_key_env, "").strip()
@@ -88,15 +109,7 @@ def build_chat(settings: Settings) -> StructuredChat:
 
     from langchain_openai import ChatOpenAI
 
-    kwargs: dict = {
-        "model": settings.llm_model,
-        "api_key": api_key,
-        "temperature": 0,
-        "max_retries": 0,
-        "timeout": 60,
-    }
-    base_url = settings.llm_base_url.strip()
-    if base_url:
-        kwargs["base_url"] = base_url
+    kwargs = chat_kwargs(settings)
+    kwargs["api_key"] = api_key
 
     return _OpenAIChat(ChatOpenAI(**kwargs))

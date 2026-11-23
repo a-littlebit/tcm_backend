@@ -18,6 +18,8 @@ class Settings(BaseSettings):
     llm_model: str = "kimi-k3.1-pro"
     llm_base_url: str = ""
     llm_api_key_env: str = "DASHSCOPE_API_KEY"
+    # 默认关闭思考：2C2G 上开启后 completion token 会膨胀（实测单次原子识别 1848）。
+    llm_disable_thinking: bool = True
 
     artifact_dir: str = "./artifacts"
     bundle_dir: str = "./bundle"

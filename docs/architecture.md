@@ -1,0 +1,114 @@
+# 架构
+
+面向 CPU / 2C2G 的单进程推理服务。知识在离线阶段固化，在线只读 Neo4j 与内存向量；
+步骤是可独立调用、可替换的纯编排，不做隐式回退。
+
+## 1. 离线三步
+
+`bootstrap` 把三件事串起来，顺序固定：
+
+```
+bundle/ ──► etl.import_graph ──► Neo4j（结构 + 8 份 Meta）
+        ──► etl.build_vectors ──► artifacts/vectors.npy + vectors.manifest.json
+        ──► etl.verify        ──► 计数 / 样例查询对账
+```
+
+| 步骤 | 输入 | 产物 | 幂等条件 |
+|---|---|---|---|
+| `import_graph` | 发布包 | `TCM_*` 节点与关系、`TCM_Meta` | 图中 `bundle_version` 与包一致 |
+| `build_vectors` | `corpus/corpus.jsonl` + ONNX bge | `vectors.npy`、`vectors.manifest.json` | 清单的 `bundle_version` + `corpus_sha256` 都一致 |
+| `verify` | 图 + manifest | 退出码 / 计数 | 原子与证型计数一致 |
+
+要点：
+
+- **知识只有一份来源**：结构、词表、判据、治法都来自发布包；运行期不再读 `knowledge/*.json`。
+- **Meta 是 8 份 blob**：`l1`、`syndromes`、`safety`、`herbs`、`expansions`、`patterns`、
+  `function_map`、`treatment_lexemes`。启动一次读回内存建索引，避免把 808 个词条拆成
+  节点后产生几千次跳转（2C2G 不划算）。
+- **版本最后写**：导图先清空 `TCM_` 子图、再写节点/边，最后写 `bundle_version`。
+  中途失败不会留下“已导入”的假象。
+- **古籍索引随包走**：`index/ancient_index.json` 是离线算好的候选，在线语义路只做补位。
+
+## 2. 在线状态机
+
+`service.py` 是唯一入口，只做三件事：构造 `Deps`、按顺序调用步骤、把批量输入适配成证据。
+判据、归一、出方、安全全部留在 `steps/`，服务层不复制。
+
+```
+created
+  │ ingest(text/clicked/evidence)
+  ▼
+normalized ──► diagnose ──► diagnosed ──► followup ──► awaiting_followup
+                    │                                      │
+                    │                                      ├─ formulas（证据充分）
+                    │                                      ▼
+                    │                                  formulated ──► ancient（佐证）
+                    │
+                    └─ 无 top / 证据不足 ──► followup 只出问题，不出方
+```
+
+| 步骤 | 前提 | 产出 | 失败语义 |
+|---|---|---|---|
+| ingest | 任意阶段 | 合并文本/点选/舌脉/医生修正 | 空文本 `empty_text`、空点选 `empty_selection` |
+| normalize | 有 text | 原子证据（规则；可注入 LLM 精排） | 无命中仍进 `normalized`，可继续追问 |
+| diagnose | 有 evidence | 候选、档位、分数、缺失项 | 无证据 `no_evidence` |
+| followup | 已辨证 | 按信息增益排序的问题 | 无辨证 `no_diagnosis` |
+| formulas | 有 `top` | 首选/备选/拦截 + 安全原因 | 证据不足转追问，不抛错 |
+| ancient | 有可用方 | 映射方 + 语义补位 + verdict | 检索/判定失败只降级佐证，不推翻前方 |
+
+`HALTED` / `COMPLETED` 预留给安全中断与上层 finalize；当前 CLI 链路在
+`formulated` 后追加古籍佐证即返回。
+
+### 失效规则
+
+所有输入都走 `InferenceState.with_evidence`。证据一旦变化：
+
+1. 清空 `diagnosis` / `followup` / `formulas` / `ancient`；
+2. `stage` 回退到 `normalized`；
+3. 追加 `AuditEvent(step="ingest", reason="evidence_change")`。
+
+文本变更同样清空下游（复用 `evidence_change` 口径），避免用旧结论出方。每一步都从
+状态重算，状态本身可跨进程持久化（存储留给上层 AgentState checkpointer）。
+
+## 3. LangChain 边界
+
+| 用 | 用途 |
+|---|---|
+| `langchain-openai` `ChatOpenAI` | 指向 DashScope 兼容端点，换厂商只改配置 |
+| `with_structured_output` | 原子选择、fusion verdict 的结构化输出；带名称白名单与一次重试 |
+| `ChatPromptTemplate` | prompt 与代码分离 |
+
+**不用**：
+
+- `GraphCypherQAChain`：LLM 生成 Cypher 不可控，知识查询全部是固定语句；
+- LCEL 编排：确定性步骤由 `service.py` 顺序推进，失败语义要可审计；
+- 通用 retriever：短清单是字符 2-gram + BM25 + 两路语义的定制实现。
+
+嵌入不依赖 LangChain：`OnnxEmbeddings` 直接用 `onnxruntime` + `tokenizers`，
+古籍语义路用 `numpy` 点积（向量已 L2 归一）。接口保持可替换，后续可换云端 embedding。
+LLM 是唯一允许降级的能力：不可用时原子退词法、fusion 退纯映射；图与向量不降级。
+
+## 4. 2C2G 内存预算
+
+| 组件 | 常驻内存（估） | 说明 |
+|---|---|---|
+| Python + 依赖 | ~250MB | onnxruntime / langchain / neo4j-driver |
+| ONNX bge-small | ~150MB | 权重 + 运行时，线程钉在 2 |
+| 向量矩阵 | ~45MB | 20,989 × 512 float32，L2 已归一 |
+| Neo4j | ~1.0GB | heap 512m + pagecache 256m + 开销 |
+| 系统与其他 | ~300MB | |
+| **合计** | **~1.75GB** | 余量小，需压测 |
+
+调优顺序：Neo4j `heap=512m/pagecache=256m` → 若 OOM 降到 `384m/128m` → 仍不足则把
+向量矩阵换 float16（减半）。不引入 Redis / 消息队列，保持单进程。
+
+## 5. 模块边界
+
+- `domain/`：纯数据（`Evidence` / `InferenceState` / `DiagnosisSnapshot` / `Result`），无 I/O；
+- `graph/`：`KnowledgeRepository` 协议 + Neo4j 实现 + 内存回放实现；
+- `text/`、`retrieval/`、`llm/`：可替换的能力模块，全部通过 `Deps` 注入；
+- `steps/`：纯编排，输入状态与 `Deps`，返回新状态；
+- `service.py`：唯一编排入口；`cli.py` 只做运维与调试；
+- `contracts.py`：舌象契约 → `Evidence`，不反向依赖 `steps`。
+
+未来 API 层负责鉴权、病历拼接与会话持久化，不进入 `steps/`。

@@ -2,6 +2,7 @@
 
     uv run python -m tcm_inference.cli bootstrap
     uv run python -m tcm_inference.cli diagnose --text "胃脘隐痛，喜温喜按" [--json] [--llm]
+    uv run python -m tcm_inference.cli diagnose --tongue-json payload.json [--json]
     uv run python -m tcm_inference.cli version
 
 ``bootstrap`` 是幂等的：图中 ``bundle_version`` 与发布包一致就跳过导入；向量
@@ -275,10 +276,28 @@ def _print_payload(payload: dict) -> None:
     print(f"bundle={payload['bundle_version']} stage={payload['stage']} llm={payload['llm']}")
 
 
+def _read_tongue_json(value: str) -> dict:
+    """读取 ``--tongue-json``：文件路径或 ``-``（stdin）。"""
+    if value == "-":
+        raw = sys.stdin.read()
+    else:
+        try:
+            raw = Path(value).read_text(encoding="utf-8")
+        except OSError as exc:
+            raise CLIError(f"无法读取舌象 payload（{value}）：{exc}") from exc
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        raise CLIError(f"舌象 payload 不是合法 JSON（{value}）：{exc}") from exc
+    if not isinstance(data, dict):
+        raise CLIError("舌象 payload 顶层必须是对象")
+    return data
+
+
 def cmd_diagnose(args: argparse.Namespace, settings: Settings) -> int:
     text = (args.text or "").strip()
-    if not text:
-        raise CLIError("--text 不能为空")
+    if not text and not args.tongue_json:
+        raise CLIError("--text 与 --tongue-json 至少提供一个")
 
     bundle = _load_bundle(settings)
     out_dir = _require_vectors(settings)
@@ -314,7 +333,18 @@ def cmd_diagnose(args: argparse.Namespace, settings: Settings) -> int:
             ancient=AncientRetriever(bundle, out_dir, embedder),
         )
         state = service.new_session("cli")
-        state = service.submit_text(state, text)
+        if text:
+            state = service.submit_text(state, text)
+
+        if args.tongue_json:
+            from .contracts import ContractError, load_tongue_payload
+
+            try:
+                evidences = load_tongue_payload(_read_tongue_json(args.tongue_json))
+            except ContractError as exc:
+                raise CLIError(f"舌象 payload 不符合契约：{exc}") from exc
+            for evidence in evidences:
+                state = service.submit_evidence(state, evidence)
 
         if state.evidence:
             state = service.run_diagnose(state)
@@ -370,9 +400,16 @@ def _parser() -> argparse.ArgumentParser:
     diag = sub.add_parser(
         "diagnose",
         help="对一句自由文本跑完整推理链路",
-        description="Neo4j + ONNX 嵌入 + 可选 LLM，输出证型/档位/分数/首选方/追问。",
+        description="Neo4j + ONNX 嵌入 + 可选 LLM；文本与舌象契约 payload 可单用或并用。",
     )
-    diag.add_argument("--text", required=True, help="患者自述，如「胃脘隐痛，喜温喜按」")
+    diag.add_argument(
+        "--text", help="患者自述，如「胃脘隐痛，喜温喜按」；与 --tongue-json 至少给一个"
+    )
+    diag.add_argument(
+        "--tongue-json",
+        metavar="FILE|-",
+        help="舌象契约 payload（tongue_atoms.v1）文件，- 表示从 stdin 读取",
+    )
     diag.add_argument("--json", action="store_true", help="输出 JSON")
     diag.add_argument("--llm", action="store_true", help="启用 LLM（默认不用）")
     diag.set_defaults(handler=cmd_diagnose)

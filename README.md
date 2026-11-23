@@ -1,40 +1,96 @@
 # tcm-inference
 
-中医辨证推理主干服务（CPU）。按「目标步骤」推进状态机：ingest → normalize → diagnose → followup → formulas → ancient，
-运行期只依赖 Neo4j 与发布包（`bundle/`），不依赖原型仓库。
+中医辨证推理主干服务，面向 **CPU / 2C2G** 的单进程部署。按「目标步骤」推进状态机：
+
+```
+ingest → normalize → diagnose → followup → formulas → ancient
+```
+
+运行期只依赖 **Neo4j** 与发布包（`bundle/`），不依赖原型仓库、不装 torch、不引入
+FastAPI / Redis / 消息队列。本仓库只做 service 层与 Pydantic DTO，接口留给上层 Agent。
+
+## 目录
+
+```
+inference/
+├── src/tcm_inference/
+│   ├── config.py          Settings（TCM_ 前缀环境变量）
+│   ├── domain/            Evidence / State / Result（纯数据）
+│   ├── graph/             repository 协议、Neo4j 实现、内存回放实现
+│   ├── text/              四层匹配、短清单（BM25 + 语义）
+│   ├── retrieval/         ONNX bge、古籍索引与语义召回
+│   ├── steps/             ingest/normalize/diagnose/followup/formulas/ancient
+│   ├── llm/               结构化原子识别、fusion 判定
+│   ├── contracts.py       舌象契约 payload → Evidence
+│   ├── service.py         状态机唯一入口
+│   └── cli.py             bootstrap / diagnose / version
+├── etl/                   import_graph / build_vectors / verify / snapshot
+├── contracts/             tongue_atoms.v1.json（与 tongue 共享的契约）
+├── scripts/acceptance.py  发布包、图谱、向量、回放、静态检查统一验收
+├── tests/                 单测 + 55 例 gold 回放 + 契约链路
+├── docs/                  架构、离线部署、取舍
+├── bundle/                发布包挂载点（.gitignore，不入库）
+└── artifacts/             向量与 ONNX 模型（.gitignore，不入库）
+```
 
 ## Quickstart
 
 ```bash
+# 1）安装（Python 3.12 由 uv 选用）
 uv sync --extra dev
 
-# 配置全部走环境变量（前缀 TCM_），参考 .env.example，凭据不落文件
+# 2）配置：全部走环境变量，凭据不落文件
 export TCM_BUNDLE_DIR=/path/to/dist/bundle-2026.11.23.1
+export TCM_ARTIFACT_DIR=./artifacts
 export TCM_NEO4J_URI=bolt://localhost:7687
 export TCM_NEO4J_USER=neo4j
-export TCM_NEO4J_PASSWORD=...      # 也可直接用 NEO4J_PASSWORD 的值
+# Settings 前缀是 TCM_；若密码只在 NEO4J_PASSWORD，显式转一次
+export TCM_NEO4J_PASSWORD="${NEO4J_PASSWORD:-change-me}"
 
-# 初始化：校验发布包 → 按需导入图谱 → 按需构建向量 → verify 对账
+# 3）初始化：校验发布包 → 按需导图 → 按需建向量 → verify 对账（幂等）
 uv run python -m tcm_inference.cli bootstrap
+# 第二次执行应显示 graph=skip vectors=skip
 
-# 单句试跑：证型 / 档位 / 分数 / 首选方 / 追问（默认不调 LLM，加 --llm 才启用）
+# 4）单次诊断（默认不调 LLM）
 uv run python -m tcm_inference.cli diagnose --text "胃脘隐痛，喜温喜按"
 uv run python -m tcm_inference.cli diagnose --text "胃脘隐痛，喜温喜按" --json
+uv run python -m tcm_inference.cli diagnose --text "胃脘隐痛，喜温喜按" --llm
 
-# 版本信息：state schema、bundle_version、模型名
+# 5）注入舌象契约 payload（文件或 stdin）
+uv run python -m tcm_inference.cli diagnose --tongue-json tongue.json --json
+cat tongue.json | uv run python -m tcm_inference.cli diagnose --tongue-json - --json
+
+# 6）验收：任一不过退出码 1，全过打印 PASS 与各项数字
+uv run python scripts/acceptance.py
+
+# 7）版本信息
 uv run python -m tcm_inference.cli version
 ```
 
-`bootstrap` 是**幂等**的：图中 `bundle_version` 与发布包一致就跳过导入，向量清单的
-`bundle_version` + `corpus_sha256` 都对得上就跳过重建，第二次执行会显示 `graph=skip vectors=skip`。
-发布包缺失或校验失败时非零退出并打印原因（提示先运行原型 `etl/export_bundle.py`）。
+`bootstrap` 幂等：图中 `bundle_version` 与包一致就跳过导图；向量的
+`bundle_version` + `corpus_sha256` 都对得上就跳过重建。发布包缺失或校验失败时
+非零退出并提示原型侧导出命令，不会进入半初始化状态。详见 `docs/offline.md`。
 
-`diagnose` 依赖已导入的图谱与 `artifacts/vectors.npy`；缺任一项会给出明确提示，先跑 `bootstrap` 即可。
+`diagnose` 至少需要 `--text` 或 `--tongue-json` 之一；两者可同时给。文本照常走
+四层匹配，舌象 payload 逐条转成 `source=tongue_model` 的证据后一起参与辨证。
 
-LLM 默认关闭思考（`TCM_LLM_DISABLE_THINKING`，默认 `true`，通过 `extra_body.enable_thinking=false` 下发）：
-2C2G 上开启思考会让 completion token 膨胀（实测一次原子识别 1848 token）。
+## 与 tongue 的关系
 
-需要 Python 3.12（`requires-python = ">=3.12,<3.13"`），uv 会自动选用。
+两个项目**不直接交互**：没有 HTTP 调用，也不共享运行期进程。
+
+```
+tongue CLI --json  ──►  contracts/tongue_atoms.v1.json
+                              │
+                              ▼
+              inference diagnose --tongue-json
+              （present → Evidence；absent / not_assessed → 无证据）
+```
+
+- 契约由本仓库维护，tongue 存副本；`schema_version` 不匹配直接拒绝，不猜兼容。
+- payload 不含 `source`，由调用方注入（默认 `tongue_model`，也支持 `doctor` 等）。
+- `present` 才产生证据；`absent`（看过未见）和 `not_assessed`（没评估）都不产生
+  阳性证据。`confidence` 原样透传，`model_versions.axes` 写入 `Evidence.model_version`。
+- 舌象只占辨证权重 `.25`，单项修正很少翻转结论；它的价值在「可纠 + 可追溯」。
 
 ## 测试
 
@@ -42,10 +98,13 @@ LLM 默认关闭思考（`TCM_LLM_DISABLE_THINKING`，默认 `true`，通过 `ex
 uv run pytest
 ```
 
-## 目录
+- 纯单测不依赖外部服务；
+- 55 例 gold 回放需要发布包，缺失时自动 skip；
+- `tests/test_contracts.py::test_cli_accepts_tongue_json_end_to_end` 需要发布包、
+  向量与 Neo4j 同时就绪，任一缺失时自动 skip。
 
-- `src/tcm_inference/` — 服务实现（`domain/ graph/ text/ retrieval/ steps/ llm/`）与 `cli.py`
-- `etl/` — 离线导入与校验脚本
-- `contracts/` — 与 tongue 项目共享的契约 schema
-- `tests/` — 测试
-- `bundle/`、`artifacts/` — 运行期挂载点，不入库
+## 文档
+
+- [`docs/architecture.md`](docs/architecture.md)：离线三步、在线状态机、LangChain 边界、2C2G 内存预算
+- [`docs/offline.md`](docs/offline.md)：发布包格式、manifest 字段、bootstrap 幂等与失败语义
+- [`docs/decisions.md`](docs/decisions.md)：关键取舍与支撑数字（来自原型实验）

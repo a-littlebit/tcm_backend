@@ -1,0 +1,270 @@
+"""会话装配：checkpointer、每会话锁、``respond`` 事件流。
+
+一个会话 = 一个 ``thread_id`` = 一份 ``AgentState``。用户身份、会话列表、
+鉴权都在 FastAPI 层，这里只认 ``session_id``。
+
+**为什么图在同步模式下跑，却被包成异步生成器**：``SqliteSaver`` 只有同步实现
+（异步版要换成 ``AsyncSqliteSaver`` + aiosqlite，且快照读取也会变成异步）。
+推理链路本身全是同步的（ONNX 嵌入、Neo4j 查询、工具里的判据），放进线程池
+执行反而更合适：不阻塞事件循环，checkpointer 也不必为异步重写。事件通过
+``asyncio.Queue`` 桥回事件循环。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import sqlite3
+import uuid
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+
+from langchain_core.messages import HumanMessage
+from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
+from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph.errors import GraphRecursionError
+
+from tcm_inference.steps.base import Deps
+
+from . import events
+from .graph import MAX_TOOL_ROUNDS, build_graph
+from .state import AgentState, initial_state
+from .view import SessionView, from_state
+
+# 状态里可能出现的自有类型：显式登记，避免 msgpack 反序列化告警，
+# 也避免以后 LangGraph 收紧默认值后 checkpoint 读不回来。
+ALLOWED_MSGPACK_MODULES = [
+    ("tcm_inference.domain.state", "InferenceState"),
+    ("tcm_inference.domain.state", "Stage"),
+    ("tcm_inference.domain.state", "AuditEvent"),
+    ("tcm_inference.domain.state", "RedFlagHit"),
+    ("tcm_inference.domain.evidence", "Evidence"),
+    ("tcm_inference.domain.evidence", "Mention"),
+    ("tcm_inference.domain.result", "DiagnosisSnapshot"),
+    ("tcm_inference.domain.result", "Candidate"),
+    ("tcm_inference.domain.result", "EvidenceItem"),
+    ("tcm_inference.domain.result", "CompositeHint"),
+    ("tcm_inference.domain.result", "SafetyReport"),
+    ("tcm_inference.steps.base", "FollowupRequest"),
+    ("tcm_inference.steps.base", "Result"),
+    ("tcm_inference.steps.base", "FormulaItem"),
+    ("tcm_inference.retrieval.ancient", "AncientEvidence"),
+    ("tcm_inference.retrieval.ancient", "AncientHit"),
+    ("tcm_inference.llm.fusion", "Verdict"),
+]
+
+# 一轮对话的图步数上限：agent/tools 每次往返算 2 步。
+RECURSION_LIMIT = MAX_TOOL_ROUNDS * 2 + 6
+
+_STOP = object()
+
+
+def make_serde() -> JsonPlusSerializer:
+    return JsonPlusSerializer(allowed_msgpack_modules=ALLOWED_MSGPACK_MODULES)
+
+
+class Session:
+    """一个会话的读写门面。``respond`` 是唯一的写入入口。"""
+
+    def __init__(
+        self, session_id: str, store: "SessionStore", deps: Deps, lock: asyncio.Lock
+    ) -> None:
+        self.session_id = session_id
+        self._store = store
+        self._deps = deps
+        self._lock = lock
+
+    # ---- 读 ----
+
+    def _graph(self):
+        return self._store.graph
+
+    @property
+    def config(self) -> dict:
+        return {
+            "configurable": {"thread_id": self.session_id},
+            "recursion_limit": RECURSION_LIMIT,
+        }
+
+    @property
+    def busy(self) -> bool:
+        """有回合在跑。编辑类 HTTP 操作据此返回 409 ``session_busy``。"""
+        return self._lock.locked()
+
+    def values(self) -> AgentState:
+        snapshot = self._graph().get_state(self.config)
+        values = dict(snapshot.values or {})
+        if values.get("inference") is None:
+            return initial_state(self.session_id)
+        return values  # type: ignore[return-value]
+
+    def snapshot(self) -> SessionView:
+        return from_state(self.values(), self._deps)
+
+    # ---- 写 ----
+
+    async def respond(self, text: str) -> AsyncIterator[events.Event]:
+        """跑一轮对话，边跑边发事件。结束后前端拉一次快照即可对齐。"""
+        content = (text or "").strip()
+        if not content:
+            yield events.error("empty_text", "请输入内容后再发送")
+            return
+        if self._lock.locked():
+            yield events.error("session_busy", "本会话还有一轮未结束，请稍候")
+            return
+
+        async with self._lock:
+            queue: asyncio.Queue = asyncio.Queue()
+            loop = asyncio.get_running_loop()
+            payload = self._payload(content)
+
+            def emit(item: Any) -> None:
+                loop.call_soon_threadsafe(queue.put_nowait, item)
+
+            def worker() -> None:
+                try:
+                    for mode, chunk in self._graph().stream(
+                        payload, self.config, stream_mode=["custom", "updates"]
+                    ):
+                        emit((mode, chunk))
+                except BaseException as exc:  # 图内异常：保留已写状态
+                    emit(("exception", exc))
+                finally:
+                    emit(_STOP)
+
+            runner = loop.run_in_executor(None, worker)
+            message_id = ""
+            try:
+                while True:
+                    item = await queue.get()
+                    if item is _STOP:
+                        break
+                    mode, chunk = item
+                    if mode == "exception":
+                        yield _exception_event(chunk)
+                        continue
+                    if mode == "custom":
+                        yield _custom_event(chunk)
+                        continue
+                    # "updates" 的形状是 {节点名: 该节点的返回}，要逐节点看
+                    for node, node_update in (chunk or {}).items():
+                        if node == "agent":
+                            message_id = _agent_message_id(node_update) or message_id
+                        changed = _state_event(node_update)
+                        if changed is not None:
+                            yield changed
+            finally:
+                await runner
+            yield events.done(message_id)
+
+    def _payload(self, content: str) -> dict:
+        """首轮带上完整初始状态；之后只追加消息，让 checkpointer 续上。
+
+        顺序很重要：初始状态里也有 ``messages``（空表），必须先铺初始状态、
+        最后再放本轮消息，否则用户这句话会被空表覆盖掉。
+        """
+        base: dict = {}
+        if not (self._graph().get_state(self.config).values or {}):
+            base = dict(initial_state(self.session_id, self._store.knowledge_version))
+        return {**base, "messages": [HumanMessage(content=content)]}
+
+
+def _custom_event(chunk: object) -> events.Event:
+    if not isinstance(chunk, dict):
+        return events.error("bad_event", str(chunk)[:200])
+    kind = str(chunk.get("type") or "")
+    if kind == "tool_call":
+        return events.tool_call(
+            str(chunk.get("name") or ""), str(chunk.get("args_summary") or "")
+        )
+    if kind == "tool_result":
+        return events.tool_result(
+            str(chunk.get("name") or ""),
+            str(chunk.get("summary") or ""),
+            bool(chunk.get("ok", True)),
+        )
+    if kind == "message_delta":
+        return events.message_delta(str(chunk.get("text") or ""))
+    if kind == "turn_started":
+        return events.turn_started(int(chunk.get("turn") or 0))
+    return events.error("bad_event", kind or "unknown")
+
+
+def _exception_event(exc: BaseException) -> events.Event:
+    if isinstance(exc, GraphRecursionError):
+        return events.error(
+            "max_steps",
+            f"单轮工具调用超过 {MAX_TOOL_ROUNDS} 次，本轮已结束，请人工确认",
+        )
+    return events.error("internal_error", f"{type(exc).__name__}: {exc}")
+
+
+def _agent_message_id(update: object) -> str:
+    messages = (update or {}).get("messages") if isinstance(update, dict) else None
+    if not messages:
+        return ""
+    last = messages[-1]
+    return str(getattr(last, "id", "") or "")
+
+
+def _state_event(update: object) -> events.Event | None:
+    if not isinstance(update, dict) or "version" not in update:
+        return None
+    inference = update.get("inference")
+    stage = str(getattr(getattr(inference, "stage", ""), "value", "") or "")
+    return events.state_changed(int(update.get("version") or 0), stage)
+
+
+class SessionStore:
+    """进程内会话工厂：一份 checkpointer + 一份图，服务所有会话。"""
+
+    def __init__(
+        self,
+        deps: Deps,
+        llm: object,
+        *,
+        db_path: str | Path | None = None,
+        registry: dict | None = None,
+    ) -> None:
+        self._deps = deps
+        self._llm = llm
+        self.knowledge_version = str(deps.repo.bundle_version()) if deps.repo else ""
+        self._locks: dict[str, asyncio.Lock] = {}
+        self._conn = self._connect(db_path)
+        self._graph = build_graph(
+            deps, llm, registry=registry, checkpointer=SqliteSaver(self._conn, serde=make_serde())
+        )
+
+    @staticmethod
+    def _connect(db_path: str | Path | None) -> sqlite3.Connection:
+        target = ":memory:" if db_path is None else str(db_path)
+        if target != ":memory:":
+            Path(target).parent.mkdir(parents=True, exist_ok=True)
+        return sqlite3.connect(target, check_same_thread=False)
+
+    @property
+    def graph(self):
+        return self._graph
+
+    def _session(self, session_id: str) -> Session:
+        """同一 store 内一个 session_id 只有一把锁：并发请求必须排队。"""
+        lock = self._locks.get(session_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._locks[session_id] = lock
+        return Session(session_id, self, self._deps, lock)
+
+    def create(self, session_id: str | None = None) -> Session:
+        return self._session(session_id or uuid.uuid4().hex)
+
+    def get(self, session_id: str) -> Session:
+        return self._session(session_id)
+
+    def snapshot_of(self, session_id: str) -> SessionView:
+        """按 id 直接取快照（面板 GET 用），不必先拿 Session。"""
+        return self._session(session_id).snapshot()
+
+    def close(self) -> None:
+        if self._conn is not None:
+            self._conn.close()
+            self._conn = None

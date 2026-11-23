@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -92,6 +93,33 @@ def _result(
     out = FusionResult(pairs)
     out.status = status
     return out
+
+
+def judge_query(quotes: Iterable[str]) -> str:
+    """把原子原话拼成仲裁输入：去空白、去重、保序、单句分号分隔。
+
+    仲裁输入从「整段对话」改成「当前有效证据的原始表述」，理由有二：
+    原话没有寒暄与追问的上下文噪声，且不随轮次增长而稀释。
+    """
+    seen: set[str] = set()
+    out: list[str] = []
+    for quote in quotes:
+        text = " ".join(str(quote or "").split())
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        out.append(text)
+    return "；".join(out)
+
+
+def judge_formulas(
+    quotes: Iterable[str],
+    syndrome_name: str,
+    candidates: list[AncientHit],
+    chat: StructuredChat,
+) -> list[tuple[AncientHit, Verdict]]:
+    """:func:`judge` 的仲裁入口：查询文本由原子原话拼接而成。"""
+    return judge(judge_query(quotes), syndrome_name, candidates, chat)
 
 
 def judge(

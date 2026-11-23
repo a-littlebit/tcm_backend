@@ -5,9 +5,9 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, model_validator
+from pydantic import BaseModel, ConfigDict, model_validator
 
 Tier = Literal["confirmed", "suspected", "excluded"]
 EvidenceKind = Literal["primary", "secondary", "tongue", "pulse"]
@@ -86,3 +86,66 @@ class SafetyReport(BaseModel):
     @property
     def passed(self) -> bool:
         return self.action == "ok"
+
+
+class FollowupRequest(BaseModel):
+    """待回答的追问。``round`` 从 1 开始，由 followup 步骤维护。"""
+
+    model_config = ConfigDict(frozen=True)
+
+    questions: tuple[str, ...] = ()
+    round: int = 1
+
+
+class FormulaItem(BaseModel):
+    """一首方及其安全结论。保留指南方字段，便于医生端直接展示。"""
+
+    model_config = ConfigDict(frozen=True)
+
+    name: str
+    composition: tuple[str, ...] = ()
+    dosage: str = ""
+    course: str = ""
+    evidence_level: str = ""
+    strength: str = ""
+    safety: tuple[str, ...] = ()
+    blocks: tuple[str, ...] = ()
+
+    @classmethod
+    def from_guideline(cls, formula: dict, report: SafetyReport) -> "FormulaItem":
+        return cls(
+            name=formula.get("name", ""),
+            composition=tuple(formula.get("composition") or ()),
+            dosage=formula.get("dosage", ""),
+            course=formula.get("course", ""),
+            evidence_level=formula.get("evidence", ""),
+            strength=formula.get("strength", ""),
+            safety=tuple(report.reasons),
+            blocks=tuple(report.blocks),
+        )
+
+
+class Result(BaseModel):
+    """不可变结果快照。
+
+    用作出方快照写入 ``state.formulas``：证据不足时 ``insufficient=True``、
+    三方列表为空；``followup`` / ``ancient`` 是快照形成时的关联信息，
+    finalize 阶段可直接复用而无需重算。
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    tier: Tier
+    syndrome_id: str = ""
+    syndrome: str = ""
+    primary: tuple[FormulaItem, ...] = ()
+    backup: tuple[FormulaItem, ...] = ()
+    blocked: tuple[FormulaItem, ...] = ()
+    followup: FollowupRequest | None = None
+    ancient: Any = None
+    warnings: tuple[str, ...] = ()
+    insufficient: bool = False
+
+    @property
+    def has_formula(self) -> bool:
+        return bool(self.primary or self.backup)

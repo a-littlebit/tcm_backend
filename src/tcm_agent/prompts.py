@@ -1,0 +1,226 @@
+"""提示词：系统角色、每轮的数据注入、工具描述。
+
+刻意**不写**「本阶段能做什么 / 不能做什么」：约束由两处承担——按阶段动态
+绑定的工具集合，以及工具错误里的 ``allowed_next``。提示词里重复一遍只会
+随阶段变化而过期，变成误导。
+"""
+
+from __future__ import annotations
+
+from tcm_inference.domain.result import DiagnosisSnapshot
+from tcm_inference.domain.state import InferenceState, Stage
+from tcm_inference.steps.base import FollowupRequest, Result
+from tcm_inference.steps.formulas import sufficiency
+
+SYSTEM_PROMPT = """你是中医脾胃病门诊的医生助理，坐在医生旁边一起看诊。
+
+工作方式：
+1. 你只能通过工具读写本次会话。患者说的症状、辨证结论、方剂都放在系统里，
+   不要凭记忆复述不确定的内容。
+2. 症状只从患者原话或医生点选中来。听到一句就录一句，不要推断、不要补全；
+   拿不准患者说的是不是某个症状，先调 recall_atoms 看候选，再决定录哪个。
+3. 症状名必须是工具确认过的名称。解析不出来的说法照样要录（系统会存成
+   「库外表述」并留给红旗检查），但不要自己造一个症状名。
+4. 患者语气含糊时把 uncertain 标上，不要当成明确断言。
+5. 每一步结论都由工具给出。工具报错时看 error 与 allowed_next，按提示换个
+   动作，不要绕过它硬推。
+6. 追问问题由系统按缺失项生成。你只负责把问题说得像人话，不要自己发明
+   新的追问方向。
+7. 说话简短，对医生说话，不用寒暄，不要重复工具已经展示过的完整清单。"""
+
+SOURCE_LABEL = {
+    "text": "自述",
+    "click": "医生点选",
+    "doctor": "医生点选",
+    "tongue_model": "舌象",
+    "pulse_device": "脉象",
+    "agent": "Agent提取",
+}
+
+STAGE_LABEL = {
+    Stage.CREATED: "等待录入症状",
+    Stage.NORMALIZED: "已录入症状，尚未辨证",
+    Stage.DIAGNOSED: "已辨证",
+    Stage.AWAITING_FOLLOWUP: "等待补充信息",
+    Stage.FORMULATED: "已出方",
+    Stage.COMPLETED: "本次结束",
+    Stage.HALTED: "已中断",
+}
+
+
+def _symptom_line(state: InferenceState, repo: object) -> str:
+    """已选症状：名称（原文｜来源）。库外表述单独一行，标明不参与辨证。"""
+    atoms = repo.atoms()  # type: ignore[attr-defined]
+    parts: list[str] = []
+    for atom_id, ev in state.active_evidence().items():
+        record = atoms.get(atom_id)
+        if record is None:
+            continue
+        label = SOURCE_LABEL.get(ev.source, ev.source)
+        raw = f"原文：{ev.raw}｜" if ev.raw else ""
+        parts.append(f"{record['name']}（{raw}{label}）")
+    return "、".join(parts) if parts else "（暂无）"
+
+
+def _mention_line(state: InferenceState) -> str:
+    texts = state.mention_texts()
+    return "、".join(texts) if texts else ""
+
+
+def _questions(state: InferenceState) -> list[str]:
+    request = state.followup
+    if isinstance(request, FollowupRequest):
+        return list(request.questions)
+    return []
+
+
+def _diagnosis_lines(state: InferenceState, deps) -> list[str]:
+    snap = state.diagnosis
+    if not isinstance(snap, DiagnosisSnapshot) or not snap.candidates:
+        return []
+    lines = []
+    for cand in snap.candidates[:3]:
+        if cand.tier == "excluded":
+            continue
+        lines.append(
+            f"{cand.name}（{cand.tier}，得分 {cand.score:.2f}，"
+            f"主症 {cand.m} 次症 {cand.s}）"
+        )
+    out = ["候选证型：" + ("；".join(lines) if lines else "无（现有症状对不上知识库任何证型）")]
+    enough, confirmed = sufficiency(state, deps)
+    out.append(
+        f"出方充分性：{'充分' if enough else '不足'}（确证原子 {confirmed} 个）"
+    )
+    top = snap.top
+    if top is not None and top.missing_for_confirm:
+        out.append("待补：" + "；".join(top.missing_for_confirm))
+    if snap.composite is not None:
+        hint = snap.composite
+        out.append(
+            f"兼证提示：{hint.primary_name} 与 {hint.secondary_name} 得分接近"
+            f"（差 {hint.gap:.2f}），可问：{'；'.join(hint.discriminators[:3]) or '无区分项'}"
+        )
+    return out
+
+
+def _formula_lines(state: InferenceState) -> list[str]:
+    result = state.formulas
+    if not isinstance(result, Result):
+        return []
+    if result.insufficient:
+        return ["方剂：证据不足，未出方"]
+    out = []
+    if result.primary:
+        head = result.primary[0]
+        out.append(f"首选方：{head.name}（{result.syndrome}，{result.tier}）")
+    if result.backup:
+        out.append("备选方：" + "、".join(f.name for f in result.backup))
+    if result.blocked:
+        out.append(
+            "已拦下方："
+            + "；".join(
+                f"{f.name}（{'；'.join(f.blocks) or '安全校验未通过'}）"
+                for f in result.blocked
+            )
+        )
+    if result.warnings:
+        out.append("提示：" + "；".join(result.warnings))
+    return out
+
+
+def _ancient_lines(state: InferenceState) -> list[str]:
+    evidence = state.ancient
+    merged = getattr(evidence, "merged", ()) or ()
+    if not merged:
+        return []
+    direction = {name: getattr(v, "direction", "unknown") for name, v in
+                 getattr(evidence, "verdicts", ()) or ()}
+    top = [
+        f"{hit.name}（{direction.get(hit.name, '未判定')}）"
+        for hit in list(merged)[:5]
+    ]
+    return ["典籍佐证：" + "、".join(top)]
+
+
+def render_context(state: InferenceState, deps) -> str:
+    """生成每轮注入的临时 system 消息内容（只注入模型推不出来的数据）。
+
+    只读到状态：不写回、不进 messages，因此不会随轮次膨胀。
+    """
+    repo = deps.repo
+    stage = state.stage
+    lines = [f"【当前状态】{stage.value} —— {STAGE_LABEL.get(stage, '')}"]
+
+    if stage in (Stage.CREATED,):
+        return "\n".join(lines)
+
+    if stage in (Stage.NORMALIZED, Stage.AWAITING_FOLLOWUP, Stage.DIAGNOSED,
+                 Stage.FORMULATED, Stage.COMPLETED):
+        lines.append(f"【已选症状】{_symptom_line(state, repo)}")
+        mentions = _mention_line(state)
+        if mentions:
+            lines.append(f"【库外表述】{mentions}（不参与辨证，只参与红旗检查）")
+
+    questions = _questions(state)
+    if questions and stage == Stage.AWAITING_FOLLOWUP:
+        lines.append("【待确认问题】" + "；".join(questions))
+
+    if stage in (Stage.DIAGNOSED, Stage.FORMULATED, Stage.COMPLETED):
+        lines.extend(_diagnosis_lines(state, deps))
+
+    if stage in (Stage.FORMULATED, Stage.COMPLETED):
+        lines.extend(_formula_lines(state))
+        lines.extend(_ancient_lines(state))
+
+    if stage == Stage.HALTED:
+        flags = state.red_flags
+        if flags:
+            lines.append(
+                "【红旗】"
+                + "；".join(
+                    f"{f.text}（命中：{'、'.join(f.hits)}）" if f.hits else f.text
+                    for f in flags
+                )
+            )
+        else:
+            lines.append("【红旗】已命中，本次会话不再辨证与出方")
+
+    if stage == Stage.COMPLETED:
+        lines.append("【说明】本次会话已结束并冻结，如需改动请新建会话。")
+
+    return "\n".join(lines)
+
+
+# 工具描述集中放在这里，与 tools 模块的参数模型一一对应。
+TOOL_DESCRIPTIONS = {
+    "recall_atoms": (
+        "按一句患者原话召回候选症状原子。只返回候选，不写入任何状态。"
+        "拿到候选后再用 add_symptoms 录入，症状名要逐字照抄候选里的名称。"
+    ),
+    "add_symptoms": (
+        "录入症状。每项给 atom_id（优先）或 name（须能在知识库解析），"
+        "raw 填患者原话片段。解析不出来的说法会被存成「库外表述」。"
+        "uncertain=true 表示患者语气含糊。录入后系统会清空下游结论并跑红旗检查。"
+    ),
+    "remove_symptom": (
+        "撤回本次会话里由 Agent 录入的症状。只对 source=agent 的证据生效；"
+        "医生点选或仪器识别的证据需要医生在面板上确认，工具只会返回提示。"
+    ),
+    "diagnose": (
+        "用当前症状跑证型推断。返回候选证型、得分与充分性；"
+        "证据不够时自动生成待确认问题并转入追问阶段。"
+    ),
+    "reopen_diagnosis": (
+        "推翻当前辨证、回到补证据状态。方剂结论会被清空，症状不受影响。"
+        "证据锁定后要补症状必须先调用它。"
+    ),
+    "recommend_formulas": (
+        "在已辨证且证据充分时出方：指南方 → 安全校验 → 映射典籍方。"
+        "被拦下的方会连原因一起返回。"
+    ),
+    "search_ancient": (
+        "按关键词检索典籍方作佐证，只追加佐证、不改阶段与结论。"
+        "direction=opposite 的方只能作为反向参考。"
+    ),
+    "finish": "结束本次会话并冻结。冻结后症状与结论都不能再改，要改需新建会话。",
+}

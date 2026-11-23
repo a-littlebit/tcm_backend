@@ -23,6 +23,19 @@ def precheck(state: InferenceState, deps: Deps | None = None) -> None:
         raise StepNotReady("no_text", "先 ingest 自由文本，再归一")
 
 
+def _keep_existing(current: Evidence | None, confidence: float) -> bool:
+    """重跑归一是否应保留已有证据。
+
+    医生修正、Agent 提取、以及**已被删除**的证据都不被文本命中覆盖：删除是
+    显式动作，不能因为再跑一次归一就复活。
+    """
+    if current is None:
+        return False
+    if not current.active:
+        return True
+    return current.source in ("doctor", "agent") or current.confidence >= confidence
+
+
 def _apply_rule_hits(state: InferenceState, hits: list[SymptomHit]) -> InferenceState:
     """规则结果落库：同一原子保留最高置信度，医生/客观证据不被降级。"""
     best: dict[str, float] = {}
@@ -32,11 +45,7 @@ def _apply_rule_hits(state: InferenceState, hits: list[SymptomHit]) -> Inference
 
     out = state
     for atom_id, confidence in best.items():
-        current = out.evidence.get(atom_id)
-        # 医生修正与更高置信度的客观证据优先，重跑归一不能把它们降级。
-        if current is not None and (
-            current.source == "doctor" or current.confidence >= confidence
-        ):
+        if _keep_existing(out.evidence.get(atom_id), confidence):
             continue
         out = out.with_evidence(
             Evidence(atom_id=atom_id, source="text", confidence=confidence)
@@ -74,17 +83,16 @@ def _replace_text_symptoms(
     evidence = {
         atom_id: ev
         for atom_id, ev in state.evidence.items()
-        if ev.source != "text" or not atom_id.startswith(_SYMPTOM_PREFIX)
+        if not ev.active  # 已删除的证据留痕，不能被文本重跑抹掉
+        or ev.source != "text"
+        or not atom_id.startswith(_SYMPTOM_PREFIX)
     }
 
     # 先并回规则命中的非症状原子（舌脉等），医生/客观证据仍优先。
     for atom_id, confidence in _best_confidence(rule_hits).items():
         if atom_id.startswith(_SYMPTOM_PREFIX):
             continue
-        current = state.evidence.get(atom_id)
-        if current is not None and (
-            current.source == "doctor" or current.confidence >= confidence
-        ):
+        if _keep_existing(state.evidence.get(atom_id), confidence):
             continue
         evidence[atom_id] = Evidence(
             atom_id=atom_id, source="text", confidence=confidence

@@ -36,12 +36,16 @@ def precheck(state: InferenceState, deps: Deps | None = None) -> None:
         raise StepNotReady("no_top", "没有任何证型达到疑似，先追问补充证据")
 
 
-def _sufficient(state: InferenceState, deps: Deps) -> tuple[bool, int]:
-    """返回 (是否充分, 确证原子数)。confirmed 档直接放行，suspected 走补充条件。"""
+def sufficiency(state: InferenceState, deps: Deps) -> tuple[bool, int]:
+    """返回 (是否充分, 确证原子数)。confirmed 档直接放行，suspected 走补充条件。
+
+    这是出方的唯一闸门，``diagnose`` 与 ``recommend_formulas`` 共用同一口径：
+    没有 ``top`` 时一律不充分（上游还没走到能出方的地方）。
+    """
     snap = state.diagnosis
-    assert isinstance(snap, DiagnosisSnapshot)
+    if not isinstance(snap, DiagnosisSnapshot) or snap.top is None:
+        return False, 0
     top = snap.top
-    assert top is not None
 
     confirmed_atoms = {
         h.atom_id for h in symptom_hits(state, deps.repo) if h.is_confirmed
@@ -111,11 +115,11 @@ def run(state: InferenceState, deps: Deps) -> InferenceState:
     top = snap.top
     assert top is not None
 
-    sufficient, confirmed_count = _sufficient(state, deps)
+    sufficient, confirmed_count = sufficiency(state, deps)
     if not sufficient:
         return _as_insufficient(state, deps, confirmed_count)
 
-    active_atoms = set(state.evidence)
+    active_atoms = state.active_ids()
     primary: list[FormulaItem] = []
     backup: list[FormulaItem] = []
     blocked: list[FormulaItem] = []

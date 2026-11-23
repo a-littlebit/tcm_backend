@@ -10,6 +10,8 @@ from tcm_inference.llm.fusion import (
     FusionItem,
     FusionJudgement,
     judge,
+    judge_formulas,
+    judge_query,
 )
 from tcm_inference.retrieval.ancient import AncientEvidence, AncientHit
 from tcm_inference.steps import ancient
@@ -143,3 +145,48 @@ def test_ancient_step_writes_verdicts(fake_deps) -> None:
     assert out.ancient.verdicts[1][1].relevance == "invalid"
     assert out.audit[-1].reason == "fusion"
     assert out.audit[-1].detail == "ok:2"
+
+
+# ---- 仲裁输入改用原子原话 ----
+
+
+def test_judge_query_dedupes_and_joins_quotes() -> None:
+    assert judge_query(["胃里堵得慌", " 胃里堵得慌 ", "", "吃一点就胀"]) == (
+        "胃里堵得慌；吃一点就胀"
+    )
+
+
+def test_judge_formulas_prompt_uses_quotes_not_text() -> None:
+    candidates = [_hit("方-甲")]
+    chat = FakeChat(FusionJudgement(verdicts=[
+        FusionItem(name="方-甲", relevance="match", basis="温中散寒"),
+    ]))
+
+    out = judge_formulas(["胃里堵得慌", "大便发黑"], "寒热错杂", candidates, chat)
+
+    _, _, user = chat.calls[0]
+    assert "胃里堵得慌；大便发黑" in user
+    assert len(out) == 1
+
+
+def test_ancient_step_passes_quotes_to_arbitration(fake_deps) -> None:
+    evidence = AncientEvidence(mapped=(_hit("方-甲"),), merged=(_hit("方-甲"),), status="ok")
+    chat = FakeChat(FusionJudgement(verdicts=[
+        FusionItem(name="方-甲", relevance="match", basis="温中散寒"),
+    ]))
+    deps = replace(fake_deps, ancient=FakeAncient(evidence), llm=chat)
+
+    ancient.run(_state_with_formula(), deps, query_text="胃胀", quotes=["饭后胀得厉害"])
+
+    assert "饭后胀得厉害" in chat.calls[0][2]
+    assert "胃里堵得慌，吃一点就胀" not in chat.calls[0][2]
+
+
+def test_ancient_step_query_text_overrides_semantic_query(fake_deps) -> None:
+    evidence = AncientEvidence(mapped=(_hit("方-甲"),), merged=(_hit("方-甲"),), status="ok")
+    fake = FakeAncient(evidence)
+    deps = replace(fake_deps, ancient=fake)
+
+    ancient.run(_state_with_formula(), deps, query_text="痞满 胀满")
+
+    assert fake.calls[0]["query_text"] == "痞满 胀满"

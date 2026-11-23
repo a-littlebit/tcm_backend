@@ -26,7 +26,21 @@ def _with_audit(state: InferenceState, reason: str, detail: str = "") -> Inferen
     })
 
 
-def run(state: InferenceState, deps: Deps) -> InferenceState:
+def run(
+    state: InferenceState,
+    deps: Deps,
+    *,
+    query_text: str | None = None,
+    quotes: list[str] | None = None,
+) -> InferenceState:
+    """检索古籍佐证。
+
+    ``query_text`` 覆盖语义召回的查询文本（默认用 ``state.text``）：Agent 的
+    ``search_ancient`` 传关键词，避免把整段对话反复编码。
+
+    ``quotes`` 非空时，融合仲裁的输入改用**原子原话**而不是整段对话——原话
+    只含患者自己说过的句子，比长上下文更稳定，也避免历史轮次稀释判断。
+    """
     precheck(state, deps)
     if deps.ancient is None:
         return _with_audit(state, "skipped", "未注入古籍检索器")
@@ -34,13 +48,14 @@ def run(state: InferenceState, deps: Deps) -> InferenceState:
     snapshot = state.formulas
     assert isinstance(snapshot, Result)
     formula_names = [f.name for f in snapshot.primary + snapshot.backup]
+    text = state.text if query_text is None else query_text
     try:
         evidence = deps.ancient.retrieve(
             syndrome_id=snapshot.syndrome_id,
             syndrome_name=snapshot.syndrome,
             formula_names=formula_names,
-            active_atoms=frozenset(state.evidence),
-            query_text=state.text,
+            active_atoms=frozenset(state.active_ids()),
+            query_text=text,
         )
     except Exception as exc:  # 古籍是佐证，失败不得推翻辨证与出方
         return _with_audit(state, "failed", f"{type(exc).__name__}: {exc}")
@@ -51,16 +66,24 @@ def run(state: InferenceState, deps: Deps) -> InferenceState:
 
     # 融合判定只写 verdicts，不过滤 merged；失败时 mapped/merged 保持原样。
     if deps.llm is not None and evidence.merged:
-        from ..llm.fusion import MAX_CANDIDATES, judge
+        from ..llm.fusion import MAX_CANDIDATES, judge, judge_formulas
 
         detail = "skip"
         try:
-            judged = judge(
-                state.text,
-                snapshot.syndrome,
-                list(evidence.merged[:MAX_CANDIDATES]),
-                deps.llm,
-            )
+            if quotes:
+                judged = judge_formulas(
+                    quotes,
+                    snapshot.syndrome,
+                    list(evidence.merged[:MAX_CANDIDATES]),
+                    deps.llm,
+                )
+            else:
+                judged = judge(
+                    text,
+                    snapshot.syndrome,
+                    list(evidence.merged[:MAX_CANDIDATES]),
+                    deps.llm,
+                )
         except Exception as exc:  # 判定异常同样降级，不影响已检索结果
             judged = None
             detail = f"error:{type(exc).__name__}"

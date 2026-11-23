@@ -7,15 +7,21 @@ name = "tcm-inference"
 version = "0.1.0"
 requires-python = ">=3.12,<3.13"
 dependencies = [
-  "pydantic>=2.7", "pydantic-settings>=2.3",
-  "neo4j>=6.4", "numpy>=2.0",
-  "langchain-core>=1.0", "langchain-openai>=1.0",
-  "onnxruntime>=1.20", "tokenizers>=0.20",
+  "pydantic>=2.7",
+  "pydantic-settings>=2.3",
+  "neo4j>=6.4",
+  "numpy>=2.0",
+  "langchain-core>=1.0",
+  "langchain-openai>=1.0",
+  "onnxruntime>=1.20",
+  "tokenizers>=0.20",
+  "langgraph>=1.2.24",
+  "langgraph-checkpoint-sqlite>=3.1.3",
 ]
 [project.optional-dependencies]
 dev = ["pytest>=8", "jsonschema>=4"]
 [tool.hatch.build.targets.wheel]
-packages = ["src/tcm_inference"]
+packages = ["src/tcm_inference", "src/tcm_agent"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src", "."]

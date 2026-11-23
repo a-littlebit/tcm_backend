@@ -101,8 +101,12 @@ def chat_kwargs(settings: Settings) -> dict:
     return kwargs
 
 
-def build_chat(settings: Settings) -> StructuredChat:
-    """按 Settings 构造真实客户端；缺 key 时立刻抛 :class:`LLMUnavailable`。"""
+def build_chat_model(settings: Settings) -> object:
+    """构造裸 ``ChatOpenAI``，供需要工具调用（``bind_tools``）的调用方使用。
+
+    :func:`build_chat` 把它包成 ``StructuredChat``；Agent 层需要工具调用能力，
+    直接拿裸模型。两条路径共用同一套 ``chat_kwargs``，避免参数各写一份。
+    """
     api_key = os.getenv(settings.llm_api_key_env, "").strip()
     if not api_key:
         raise LLMUnavailable(f"未设置环境变量 {settings.llm_api_key_env}")
@@ -111,5 +115,9 @@ def build_chat(settings: Settings) -> StructuredChat:
 
     kwargs = chat_kwargs(settings)
     kwargs["api_key"] = api_key
+    return ChatOpenAI(**kwargs)
 
-    return _OpenAIChat(ChatOpenAI(**kwargs))
+
+def build_chat(settings: Settings) -> StructuredChat:
+    """按 Settings 构造真实客户端；缺 key 时立刻抛 :class:`LLMUnavailable`。"""
+    return _OpenAIChat(build_chat_model(settings))

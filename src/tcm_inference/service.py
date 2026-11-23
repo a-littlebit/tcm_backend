@@ -20,6 +20,7 @@ from .steps import followup as followup_step
 from .steps import formulas as formulas_step
 from .steps import ingest as ingest_step
 from .steps import normalize as normalize_step
+from .steps import redflag as redflag_step
 from .steps.base import Deps
 
 # 回放用例沿用原型的 tongue/pulse；契约层用 tongue_model/pulse_device。
@@ -78,6 +79,12 @@ class InferenceService:
 
     # ---- 推理 ----
 
+    def run_redflag(
+        self, state: InferenceState, profile: Any = None
+    ) -> InferenceState:
+        """红旗检查。每次证据变更后都应调用；命中即转 ``halted``。"""
+        return redflag_step.run(state, self.deps, profile)
+
     def run_diagnose(self, state: InferenceState) -> InferenceState:
         return diagnose_step.run(state, self.deps)
 
@@ -87,8 +94,9 @@ class InferenceService:
     def run_formulas(self, state: InferenceState) -> InferenceState:
         return formulas_step.run(state, self.deps)
 
-    def run_ancient(self, state: InferenceState) -> InferenceState:
-        return ancient_step.run(state, self.deps)
+    def run_ancient(self, state: InferenceState, **kwargs: Any) -> InferenceState:
+        """检索古籍佐证。``query_text`` / ``quotes`` 可覆盖查询与仲裁输入。"""
+        return ancient_step.run(state, self.deps, **kwargs)
 
     # ---- 回放 ----
 
@@ -113,7 +121,7 @@ class InferenceService:
         for item in case.get("modality") or []:
             state = self.submit_evidence(state, _modality_evidence(item))
 
-        if not state.evidence:
+        if not state.active_ids():
             return state
 
         state = self.run_diagnose(state)

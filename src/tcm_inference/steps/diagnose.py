@@ -365,7 +365,12 @@ STEP_NAME = "diagnose"
 
 
 def precheck(state: InferenceState, deps: Deps | None = None) -> None:
-    if not state.evidence:
+    # 只算当前有效的知识库原子：被删的证据与库外伪原子都不能支撑辨证。
+    usable = state.active_ids()
+    if deps is not None:
+        known = deps.repo.atoms()
+        usable = {aid for aid in usable if aid in known}
+    if not usable:
         raise StepNotReady("no_evidence", "先 ingest/normalize 得到原子证据")
 
 

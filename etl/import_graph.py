@@ -1,0 +1,244 @@
+"""把发布包导入 Neo4j：节点/关系来自 ``etl.snapshot``，批量 UNWIND，按版本幂等。
+
+    export TCM_BUNDLE_DIR=/path/to/bundle
+    export TCM_NEO4J_PASSWORD=...
+    uv run python -m etl.import_graph
+
+导入会覆盖图中所有 ``TCM_`` 前缀标签（数据可由发布包重建）。同版本包重复执行直接跳过。
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any, Iterator
+
+from neo4j import GraphDatabase
+
+from etl.snapshot import build
+from tcm_inference.bundle import Bundle, load_bundle
+from tcm_inference.config import Settings
+
+BATCH = 500
+
+# 表名 -> (标签, 主键)
+NODE_TABLES = {
+    "syndrome": ("TCM_Syndrome", "syndrome_id"),
+    "atom": ("TCM_Atom", "atom_id"),
+    "herb": ("TCM_Herb", "name"),
+    "formula": ("TCM_Formula", "formula_id"),
+    "source": ("TCM_Source", "source_id"),
+    "guide_formula": ("TCM_GuideFormula", "gf_id"),
+    "meta": ("TCM_Meta", "key"),
+}
+
+EDGE_QUERIES = {
+    "contains": """
+        UNWIND $rows AS row
+        MATCH (f:TCM_Formula {formula_id: row.formula_id})
+        MATCH (h:TCM_Herb {name: row.herb_name})
+        MERGE (f)-[r:TCM_CONTAINS]->(h)
+        SET r.raw_name = row.raw_name
+    """,
+    "sourced_from": """
+        UNWIND $rows AS row
+        MATCH (f:TCM_Formula {formula_id: row.formula_id})
+        MATCH (s:TCM_Source {source_id: row.source_id})
+        MERGE (f)-[:TCM_SOURCED_FROM]->(s)
+    """,
+    "matches": """
+        UNWIND $rows AS row
+        MATCH (s:TCM_Syndrome {syndrome_id: row.syndrome_id})
+        MATCH (f:TCM_Formula {formula_id: row.formula_id})
+        MERGE (s)-[m:TCM_MATCHES]->(f)
+        SET m.rank=row.rank, m.sem=row.sem, m.lex=row.lex, m.comp=row.comp,
+            m.auth=row.auth, m.total=row.total, m.reasons=row.reasons,
+            m.name=row.name, m.function=row.function,
+            m.composition=row.composition, m.source=row.source,
+            m.usage=row.usage, m.authority=row.authority,
+            m.evidence=row.evidence
+    """,
+    "candidates": """
+        UNWIND $rows AS row
+        MATCH (s:TCM_Syndrome {syndrome_id: row.syndrome_id})
+        MATCH (f:TCM_Formula {formula_id: row.formula_id})
+        MERGE (s)-[c:TCM_CANDIDATE_FOR]->(f)
+        SET c.rank=row.rank, c.total=row.total, c.name=row.name,
+            c.function=row.function, c.composition=row.composition,
+            c.source=row.source, c.usage=row.usage,
+            c.authority=row.authority, c.reasons=row.reasons,
+            c.sem=row.sem, c.lex=row.lex, c.comp=row.comp,
+            c.auth=row.auth, c.evidence=row.evidence
+    """,
+    "criterion": """
+        UNWIND $rows AS row
+        MATCH (s:TCM_Syndrome {syndrome_id: row.syndrome_id})
+        MATCH (a:TCM_Atom {atom_id: row.atom_id})
+        MERGE (s)-[r:TCM_HAS_CRITERION]->(a)
+        SET r.no=row.no, r.tier=row.tier, r.src=row.src,
+            r.alternatives=row.alternatives, r.modifiers=row.modifiers
+    """,
+    "recommends": """
+        UNWIND $rows AS row
+        MATCH (s:TCM_Syndrome {syndrome_id: row.syndrome_id})
+        MATCH (g:TCM_GuideFormula {gf_id: row.gf_id})
+        MERGE (s)-[:TCM_RECOMMENDS]->(g)
+    """,
+    "incompatible": """
+        UNWIND $rows AS row
+        MATCH (a:TCM_Herb) WHERE a.name = row.herb_a OR row.herb_a IN a.aliases
+        MATCH (b:TCM_Herb) WHERE b.name = row.herb_b OR row.herb_b IN b.aliases
+        MERGE (a)-[r:TCM_INCOMPATIBLE_WITH]->(b)
+        SET r.rule_id = row.rule_id
+    """,
+    "antagonizes": """
+        UNWIND $rows AS row
+        MATCH (a:TCM_Herb) WHERE a.name = row.herb_a OR row.herb_a IN a.aliases
+        MATCH (b:TCM_Herb) WHERE b.name = row.herb_b OR row.herb_b IN b.aliases
+        MERGE (a)-[r:TCM_ANTAGONIZES]->(b)
+        SET r.rule_id = row.rule_id
+    """,
+}
+
+# 八份运行期知识 Meta：后三份原型未写入图，payload 直接取包内 JSON 原文。
+EXTRA_META = {
+    "expansions": "knowledge/colloquial_expansions.json",
+    "patterns": "knowledge/symptom_patterns.json",
+    "treatment_lexemes": "knowledge/treatment_lexemes.json",
+}
+
+CONSTRAINTS = [
+    "CREATE CONSTRAINT tcm_formula_id IF NOT EXISTS ON (f:TCM_Formula) ASSERT f.formula_id IS UNIQUE",
+    "CREATE CONSTRAINT tcm_herb_name IF NOT EXISTS ON (h:TCM_Herb) ASSERT h.name IS UNIQUE",
+    "CREATE CONSTRAINT tcm_atom_id IF NOT EXISTS ON (a:TCM_Atom) ASSERT a.atom_id IS UNIQUE",
+    "CREATE CONSTRAINT tcm_syndrome_id IF NOT EXISTS ON (s:TCM_Syndrome) ASSERT s.syndrome_id IS UNIQUE",
+    "CREATE CONSTRAINT tcm_source_id IF NOT EXISTS ON (s:TCM_Source) ASSERT s.source_id IS UNIQUE",
+    "CREATE INDEX tcm_herb_aliases IF NOT EXISTS FOR (h:TCM_Herb) ON (h.aliases)",
+]
+
+COUNT_QUERIES = {
+    "atoms": "MATCH (n:TCM_Atom) RETURN count(n) AS c",
+    "syndromes": "MATCH (n:TCM_Syndrome) RETURN count(n) AS c",
+    "herbs": "MATCH (n:TCM_Herb) RETURN count(n) AS c",
+    "formulas": "MATCH (n:TCM_Formula) RETURN count(n) AS c",
+    "sources": "MATCH (n:TCM_Source) RETURN count(n) AS c",
+    "guide_formulas": "MATCH (n:TCM_GuideFormula) RETURN count(n) AS c",
+    "metas": "MATCH (n:TCM_Meta) RETURN count(n) AS c",
+}
+
+
+def _clean(value: Any) -> Any:
+    """Neo4j 属性不接受嵌套 map；list-of-scalars 保留，其余序列化为 JSON 文本。"""
+    if isinstance(value, dict):
+        return json.dumps(value, ensure_ascii=False, sort_keys=True)
+    if isinstance(value, list):
+        if all(not isinstance(x, (dict, list)) for x in value):
+            return value
+        return json.dumps(value, ensure_ascii=False, sort_keys=True)
+    return value
+
+
+def _batched(rows: list[dict]) -> Iterator[list[dict]]:
+    for i in range(0, len(rows), BATCH):
+        yield [{k: _clean(v) for k, v in row.items()} for row in rows[i:i + BATCH]]
+
+
+class _Db:
+    """每条语句独立 session。
+
+    Neo4j 4.2.1 返回旧格式 bookmark（FB:...），driver 6.x 在同一 session 连续
+    自动提交事务时把它回传服务器会触发 InvalidBookmark；独立 session 可规避。
+    """
+
+    def __init__(self, settings: Settings):
+        self._driver = GraphDatabase.driver(
+            settings.neo4j_uri,
+            auth=(settings.neo4j_user, settings.neo4j_password),
+        )
+
+    def close(self) -> None:
+        self._driver.close()
+
+    def run(self, query: str, **params) -> None:
+        # 本机 4.2.1 只协商到 Bolt 3，不支持按 database 选择；用服务端默认库（即 neo4j）。
+        with self._driver.session() as s:
+            s.run(query, **params).consume()
+
+    def scalar(self, query: str, key: str = "c"):
+        with self._driver.session() as s:
+            rec = s.run(query).single()
+        return rec[key] if rec else 0
+
+    def counts(self) -> dict:
+        return {name: self.scalar(q) for name, q in COUNT_QUERIES.items()}
+
+    def bundle_version(self) -> str | None:
+        payload = self.scalar(
+            "MATCH (m:TCM_Meta {key: 'bundle_version'}) RETURN m.payload AS c LIMIT 1"
+        )
+        if not payload:
+            return None
+        try:
+            return json.loads(payload).get("version")
+        except (TypeError, ValueError):
+            return None
+
+
+def _clear(db: _Db) -> None:
+    where = "MATCH (n) WHERE any(l IN labels(n) WHERE l STARTS WITH 'TCM_')"
+    while db.scalar(f"{where} RETURN count(n) AS c"):
+        db.run(f"{where} WITH n LIMIT 10000 DETACH DELETE n")
+
+
+def import_bundle(bundle: Bundle, settings: Settings) -> dict:
+    """清空 TCM_ 子图后重建；同 bundle_version 直接返回当前计数（幂等）。"""
+    db = _Db(settings)
+    try:
+        if db.bundle_version() == bundle.version:
+            return db.counts()
+
+        for query in CONSTRAINTS:
+            db.run(query)
+
+        _clear(db)
+
+        snap = build(bundle)
+
+        for name, (label, key) in NODE_TABLES.items():
+            query = (f"UNWIND $rows AS row MERGE (n:{label} {{{key}: row.{key}}}) "
+                     "SET n += row")
+            for rows in _batched(snap["nodes"][name]):
+                db.run(query, rows=rows)
+
+        extra_meta = [
+            {"key": key,
+             "payload": bundle.path(rel).read_text(encoding="utf-8")}
+            for key, rel in EXTRA_META.items()
+        ]
+        for rows in _batched(extra_meta):
+            db.run("UNWIND $rows AS row MERGE (m:TCM_Meta {key: row.key}) "
+                   "SET m.payload = row.payload", rows=rows)
+
+        for name, query in EDGE_QUERIES.items():
+            for rows in _batched(snap["edges"][name]):
+                db.run(query, rows=rows)
+
+        # 版本最后写：中途失败不会留下“已导入”的假象。
+        db.run(
+            "MERGE (m:TCM_Meta {key: 'bundle_version'}) SET m.payload = $payload",
+            payload=json.dumps({"version": bundle.version}, ensure_ascii=False),
+        )
+
+        return db.counts()
+    finally:
+        db.close()
+
+
+def main() -> None:
+    settings = Settings()
+    bundle = load_bundle(settings.bundle_dir)
+    counts = import_bundle(bundle, settings)
+    print(f"bundle={bundle.version} counts={counts}")
+
+
+if __name__ == "__main__":
+    main()

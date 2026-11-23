@@ -1,0 +1,123 @@
+"""推理服务：把六个步骤编排成会话状态机。
+
+服务层只做三件事：构造 :class:`Deps`、按顺序调用步骤、把批量的
+``case`` 适配成证据。判据、归一、出方逻辑全部留在 ``steps`` 内，这里不复制。
+
+前置条件不满足时步骤抛 :class:`StepNotReady`（带 ``code`` 与 ``detail``），
+服务层不吞异常，交由上层映射成 4xx 或提示语。
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from .domain.evidence import Evidence
+from .domain.result import DiagnosisSnapshot
+from .domain.state import InferenceState
+from .steps import ancient as ancient_step
+from .steps import diagnose as diagnose_step
+from .steps import followup as followup_step
+from .steps import formulas as formulas_step
+from .steps import ingest as ingest_step
+from .steps import normalize as normalize_step
+from .steps.base import Deps
+
+# 回放用例沿用原型的 tongue/pulse；契约层用 tongue_model/pulse_device。
+_MODALITY_SOURCES = {
+    "tongue": "tongue_model",
+    "pulse": "pulse_device",
+    "tongue_model": "tongue_model",
+    "pulse_device": "pulse_device",
+}
+
+
+def _modality_evidence(item: dict[str, Any]) -> Evidence:
+    """一条多模态输入 -> 证据。来源名做兼容映射，其余字段原样透传。"""
+    source = _MODALITY_SOURCES.get(str(item.get("source", "")))
+    if source is None:
+        raise ValueError(f"未知的多模态来源: {item.get('source')!r}")
+    return Evidence(
+        atom_id=item["atom_id"],
+        source=source,  # type: ignore[arg-type]
+        confidence=float(item.get("confidence", 1.0)),
+        raw=item.get("raw"),
+        model_version=item.get("model_version"),
+    )
+
+
+class InferenceService:
+    """一次会话的步骤编排。``repo`` 是唯一必需依赖。"""
+
+    def __init__(self, repo: Any, embedder: Any = None, llm: Any = None, ancient: Any = None):
+        self.deps = Deps(repo=repo, embedder=embedder, llm=llm, ancient=ancient)
+
+    def new_session(
+        self,
+        session_id: str,
+        case_id: str | None = None,
+        knowledge_version: str = "",
+    ) -> InferenceState:
+        return InferenceState(
+            session_id=session_id,
+            case_id=case_id,
+            knowledge_version=knowledge_version or self.deps.repo.bundle_version(),
+        )
+
+    # ---- 输入 ----
+
+    def submit_text(self, state: InferenceState, text: str) -> InferenceState:
+        """追加自由文本并归一；文本为空由 ingest 抛 ``empty_text``。"""
+        state = ingest_step.text(state, text, self.deps)
+        return normalize_step.run(state, self.deps)
+
+    def submit_clicked(self, state: InferenceState, ids: list[str]) -> InferenceState:
+        return ingest_step.clicked(state, ids, self.deps)
+
+    def submit_evidence(self, state: InferenceState, evidence: Evidence) -> InferenceState:
+        return ingest_step.evidence(state, evidence, self.deps)
+
+    # ---- 推理 ----
+
+    def run_diagnose(self, state: InferenceState) -> InferenceState:
+        return diagnose_step.run(state, self.deps)
+
+    def run_followup(self, state: InferenceState) -> InferenceState:
+        return followup_step.run(state, self.deps)
+
+    def run_formulas(self, state: InferenceState) -> InferenceState:
+        return formulas_step.run(state, self.deps)
+
+    def run_ancient(self, state: InferenceState) -> InferenceState:
+        return ancient_step.run(state, self.deps)
+
+    # ---- 回放 ----
+
+    def run_case(self, case: dict[str, Any]) -> InferenceState:
+        """按原型的单轮链路回放一例：文本/点选/多模态 -> 辨证 -> 出方。
+
+        不跑 LLM 与古籍：二者被证明不改变 top1/tier，回放只需要确定性链路。
+        没有任何原子证据时与原型一致地停在归一阶段，不强行辨证。
+        出方闸门只影响方剂，证据不足会转追问而不是抛错，不影响辨证指标。
+        """
+        case_id = case.get("case_id") or case.get("id")
+        state = self.new_session(str(case_id or ""), case_id=case_id)
+
+        text = (case.get("text") or "").strip()
+        if text:
+            state = self.submit_text(state, text)
+
+        clicked = list(case.get("clicked") or [])
+        if clicked:
+            state = self.submit_clicked(state, clicked)
+
+        for item in case.get("modality") or []:
+            state = self.submit_evidence(state, _modality_evidence(item))
+
+        if not state.evidence:
+            return state
+
+        state = self.run_diagnose(state)
+        snapshot = state.diagnosis
+        if isinstance(snapshot, DiagnosisSnapshot) and snapshot.top is not None:
+            state = self.run_formulas(state)
+        return state

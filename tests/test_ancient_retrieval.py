@@ -185,6 +185,22 @@ def test_vector_version_mismatch_fails_without_mixing(tmp_path: Path) -> None:
     assert any("bundle_version" in note for note in evidence.notes)
 
 
+class BoomEmbedder(FixedEmbedder):
+    def embed_query(self, text: str) -> list[float]:
+        raise RuntimeError("模型炸了")
+
+
+def test_embedder_error_does_not_raise(tmp_path: Path) -> None:
+    root, art = _build_tiny(tmp_path)
+    retriever = AncientRetriever(root, art, embedder=BoomEmbedder(_descending_query()))
+
+    evidence = retriever.retrieve(syndrome_id="S-01", query_text="胃脘灼热反酸")
+
+    assert evidence.status == "failed"
+    assert evidence.merged == ()
+    assert any("RuntimeError" in note for note in evidence.notes)
+
+
 # -- 真实数据 ------------------------------------------------------------
 
 

@@ -338,14 +338,20 @@ class AncientRetriever:
         """
         del syndrome_name, formula_names, active_atoms
 
+        self._notes = []
         self._ensure_loaded()
         if self._failure:
             return AncientEvidence(status="failed", notes=(self._failure, *self._notes))
 
-        mapped = self._mapped(syndrome_id)
+        mapped: tuple[AncientHit, ...] = ()
         semantic: tuple[AncientHit, ...] = ()
-        if not self._failure:
-            semantic = self._semantic(query_text)
+        try:
+            mapped = self._mapped(syndrome_id)
+            if not self._failure:
+                semantic = self._semantic(query_text)
+        except Exception as exc:  # 含嵌入器运行失败：宁可没有佐证，也不向上抛
+            self._failure = f"古籍检索异常：{type(exc).__name__}: {exc}"
+            mapped, semantic = (), ()
 
         notes = (*self._notes, *((self._failure,) if self._failure else ()))
         if self._failure:

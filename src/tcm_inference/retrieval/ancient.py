@@ -2,15 +2,16 @@
 
 两路证据
 --------
-- **mapped**：发布包 ``index/ancient_index.json`` 已按证型算好的候选，直接取
-  前 15 条。它们是离线用功效语义、字面、组成与权威度融合排序的结果，可离线
+- **mapped**：发布包 ``index/ancient_index.json`` 已按证型算好的候选，取前
+  12 条。它们是离线用功效语义、字面、组成与权威度融合排序的结果，可离线
   审计，也因此**优先**于在线召回。
 - **semantic**：用注入的 :class:`~tcm_inference.retrieval.embeddings.Embedder`
   把 ``query_text`` 编码，与 ``artifacts/vectors.npy``（已 L2 归一）做点积取
   top20，再按行序映射回 ``corpus/corpus.jsonl``。
 
 合并按方名去重、索引优先：同一首方在 index 里已有完整评分与理由，语义路只
-负责补索引漏掉的新方，不做加权融合——两路分数口径不同，融合没有可比性。
+负责补索引漏掉的新方，且**最多补 3 条**（总量仍 ≤15），不做加权融合——两路
+分数口径不同，融合没有可比性。补位条数写进 ``notes``，便于审计。
 
 失败策略
 --------
@@ -35,8 +36,12 @@ CORPUS_REL = "corpus/corpus.jsonl"
 VECTORS_NAME = "vectors.npy"
 VECTORS_MANIFEST_NAME = "vectors.manifest.json"
 
+# 索引候选读入上限（也用于语义去重时判断「是否已在索引里」）
 MAPPED_LIMIT = 15
+# merged 中索引部分的上限，其余名额留给语义新方
+MERGED_INDEX = 12
 SEMANTIC_LIMIT = 20
+SEMANTIC_FILL = 3
 MERGED_LIMIT = 15
 
 
@@ -60,30 +65,52 @@ class AncientHit(BaseModel):
 
 
 class AncientEvidence(BaseModel):
-    """一次古籍检索的三份视图与状态。"""
+    """一次古籍检索的三份视图与状态。
+
+    ``verdicts`` 由 ``steps.ancient`` 在注入 LLM 后写入，元素为
+    ``(方名, Verdict)``；检索本身不产生判定，保持为空。
+    """
 
     model_config = ConfigDict(frozen=True)
 
     mapped: tuple[AncientHit, ...] = ()
     semantic: tuple[AncientHit, ...] = ()
     merged: tuple[AncientHit, ...] = ()
+    verdicts: tuple[tuple[str, Any], ...] = ()
     status: str = "ok"
     notes: tuple[str, ...] = ()
 
 
-def _merge(mapped: Iterable[AncientHit], semantic: Iterable[AncientHit]) -> tuple[AncientHit, ...]:
-    """按方名去重、索引优先，补足语义新方后截断。"""
+def _merge(
+    mapped: Iterable[AncientHit], semantic: Iterable[AncientHit]
+) -> tuple[tuple[AncientHit, ...], int]:
+    """按方名去重、索引优先；索引取前 12，语义只补新方且最多 3 条。
+
+    返回 ``(merged, 语义补位条数)``。去重集合用**全部索引候选**而不是仅前
+    12 条：索引第 13 名以后即使被语义路召回，也不是「新方」，不应冒领补位。
+    """
+    mapped = list(mapped)
     seen: set[str] = set()
     out: list[AncientHit] = []
-    for hit in (*mapped, *semantic):
+    for hit in mapped:
+        key = hit.name.strip()
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        if len(out) < MERGED_INDEX:
+            out.append(hit)
+
+    filled = 0
+    for hit in semantic:
+        if filled >= SEMANTIC_FILL or len(out) >= MERGED_LIMIT:
+            break
         key = hit.name.strip()
         if not key or key in seen:
             continue
         seen.add(key)
         out.append(hit)
-        if len(out) >= MERGED_LIMIT:
-            break
-    return tuple(out)
+        filled += 1
+    return tuple(out), filled
 
 
 def _sha256(path: Path) -> str:
@@ -357,7 +384,8 @@ class AncientRetriever:
         if self._failure:
             return AncientEvidence(status="failed", notes=notes)
 
-        merged = _merge(mapped, semantic)
+        merged, filled = _merge(mapped, semantic)
+        notes = (*notes, f"语义补位 {filled} 条")
         return AncientEvidence(
             mapped=mapped,
             semantic=semantic,

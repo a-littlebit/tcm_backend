@@ -50,13 +50,17 @@ def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def _build_tiny(tmp_path: Path, *, vector_version: str = "tiny") -> tuple[Path, Path]:
-    """造一个最小发布包 + 产物：10 条索引候选、20 行语料、20×20 单位向量。"""
+def _build_tiny(
+    tmp_path: Path, *, vector_version: str = "tiny", index_count: int = 10
+) -> tuple[Path, Path]:
+    """造一个最小发布包 + 产物：``index_count`` 条索引候选、20 行语料、20×20 单位向量。"""
+    assert 0 < index_count <= DIM
     root = tmp_path / "bundle"
     (root / "corpus").mkdir(parents=True)
     (root / "index").mkdir()
 
-    names = INDEX_NAMES + SEMANTIC_NAMES
+    index_names = [f"索-{i:02d}" for i in range(index_count)]
+    names = index_names + [f"语-{i:02d}" for i in range(index_count, DIM)]
     corpus_path = root / "corpus" / "corpus.jsonl"
     corpus_path.write_text(
         "\n".join(
@@ -96,7 +100,7 @@ def _build_tiny(tmp_path: Path, *, vector_version: str = "tiny") -> tuple[Path, 
                         "strong": i < 3,
                         "reasons": [f"第{i}条理由"],
                     }
-                    for i, name in enumerate(INDEX_NAMES)
+                    for i, name in enumerate(index_names)
                 ],
             }
         },
@@ -145,10 +149,11 @@ def test_merge_dedupes_index_first_and_truncates(tmp_path: Path) -> None:
     assert len(evidence.semantic) == 20
 
     names = [hit.name for hit in evidence.merged]
-    assert len(names) == 15
-    assert len(set(names)) == 15
-    # 索引 10 条全保留，语义只补 5 条新方
-    assert names == INDEX_NAMES + SEMANTIC_NAMES[:5]
+    assert len(names) == 13
+    assert len(set(names)) == 13
+    # 索引 10 条全保留，语义最多补 3 条新方
+    assert names == INDEX_NAMES + SEMANTIC_NAMES[:3]
+    assert any("语义补位 3 条" in note for note in evidence.notes)
 
     by_name = {hit.name: hit for hit in evidence.merged}
     assert by_name["索-00"].origin == "index"
@@ -156,6 +161,25 @@ def test_merge_dedupes_index_first_and_truncates(tmp_path: Path) -> None:
     assert by_name["索-00"].scores["sem"] == pytest.approx(0.8)
     assert by_name["索-00"].reasons == ("第0条理由",)
     assert by_name["语-10"].origin == "semantic"
+
+
+def test_semantic_new_formulas_fill_at_most_three(tmp_path: Path) -> None:
+    """索引满 15 条时，merged 只取前 12 + 语义新方 ≤3，语义新方必须能进。"""
+    root, art = _build_tiny(tmp_path, index_count=15)
+    retriever = AncientRetriever(root, art, embedder=FixedEmbedder(_descending_query()))
+
+    evidence = retriever.retrieve(syndrome_id="S-01", query_text="胃脘灼热反酸")
+
+    assert evidence.status == "ok"
+    assert len(evidence.mapped) == 15
+    assert len(evidence.semantic) == 20
+
+    expected = [f"索-{i:02d}" for i in range(12)] + [
+        f"语-{i:02d}" for i in range(15, 18)
+    ]
+    assert [hit.name for hit in evidence.merged] == expected
+    assert [hit.origin for hit in evidence.merged[12:]] == ["semantic"] * 3
+    assert any("语义补位 3 条" in note for note in evidence.notes)
 
 
 def test_empty_query_keeps_index_and_status(tmp_path: Path) -> None:

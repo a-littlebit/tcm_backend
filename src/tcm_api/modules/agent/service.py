@@ -13,6 +13,7 @@ from tcm_agent.session import Session, SessionWriteRejected
 from tcm_inference.domain.evidence import Evidence
 
 from ...container import Container
+from ...deps import Doctor
 from ...errors import ApiError
 from .runs import Run
 from .schemas import EvidencePatch, ModalityRequest
@@ -26,17 +27,25 @@ class AgentService:
 
     # ---- 公共 ----
 
-    def session(self, session_id: str) -> Session:
+    def session(self, session_id: str, doctor: Doctor) -> Session:
+        """唯一入口：格式 → 存在 → 归属，任何一步不过都是 422/404。
+
+        归属不符用 404 而不是 403：403 等于承认「这个 id 真实存在但不属于你」，
+        可被用来枚举别人的会话。对外表现：别人的会话在我这里压根不存在。
+        """
         if not SESSION_ID.fullmatch(session_id):
             raise ApiError(
                 422,
                 "invalid_session_id",
                 "session_id 只能由字母、数字、下划线、短横线组成，长度 1–64",
             )
+        record = self._container.db.get_session(session_id)
+        if record is None or record["owner_id"] != doctor.id:
+            raise ApiError(404, "session_not_found", "会话不存在")
         return self._container.store.get(session_id)
 
-    def snapshot(self, session_id: str) -> dict:
-        session = self.session(session_id)
+    def snapshot(self, session_id: str, doctor: Doctor) -> dict:
+        session = self.session(session_id, doctor)
         body = session.snapshot().model_dump()
         run = self._container.hub.active(session_id)
         body["busy"] = run is not None
@@ -62,8 +71,8 @@ class AgentService:
 
     # ---- 对话 ----
 
-    def start_run(self, session_id: str, text: str) -> Run:
-        session = self.session(session_id)
+    def start_run(self, session_id: str, text: str, doctor: Doctor) -> Run:
+        session = self.session(session_id, doctor)
         content = (text or "").strip()
         if not content:
             raise ApiError(400, "empty_text", "请输入内容后再发送")
@@ -77,18 +86,21 @@ class AgentService:
             raise ApiError(503, "llm_unavailable", "服务未配置可用的大模型，暂不能对话")
 
         turn = int(session.values().get("turn") or 0) + 1
+        self._container.db.touch_session(session_id)   # 列表按活跃时间排序
         return self._container.hub.start(session_id, turn, session.respond(content))
 
-    def current_run(self, session_id: str) -> Run | None:
-        self.session(session_id)  # 只做 id 校验
+    def current_run(self, session_id: str, doctor: Doctor) -> Run | None:
+        self.session(session_id, doctor)  # 只做 id/归属校验
         return self._container.hub.current(session_id)
 
     # ---- 医生改证据 ----
 
-    async def patch_evidence(self, session_id: str, body: EvidencePatch) -> dict:
+    async def patch_evidence(
+        self, session_id: str, body: EvidencePatch, doctor: Doctor
+    ) -> dict:
         if not body.add and not body.remove:
             raise ApiError(422, "empty_change", "add 与 remove 不能同时为空")
-        session = self.session(session_id)
+        session = self.session(session_id, doctor)
 
         known = self._container.deps.repo.atoms()
         for item in body.add:
@@ -114,7 +126,8 @@ class AgentService:
             )
         except SessionWriteRejected as exc:
             raise self._translate(exc) from exc
-        return self.snapshot(session_id)
+        self._container.db.touch_session(session_id)
+        return self.snapshot(session_id, doctor)
 
     # ---- 舌象 / 脉象 ----
 
@@ -151,8 +164,10 @@ class AgentService:
             ]
         return evidences
 
-    async def upload_modality(self, session_id: str, body: ModalityRequest) -> dict:
-        session = self.session(session_id)
+    async def upload_modality(
+        self, session_id: str, body: ModalityRequest, doctor: Doctor
+    ) -> dict:
+        session = self.session(session_id, doctor)
         evidences = self._modality_evidence(body)
         if self._container.hub.active(session_id) is not None:
             raise ApiError(409, "session_busy", "本会话还有一轮未结束")
@@ -164,6 +179,44 @@ class AgentService:
         except SessionWriteRejected as exc:
             raise self._translate(exc) from exc
 
-        snapshot = self.snapshot(session_id)
+        self._container.db.touch_session(session_id)
+        snapshot = self.snapshot(session_id, doctor)
         snapshot["created_evidence"] = [ev.atom_id for ev in evidences]
         return snapshot
+
+    # ---- 会话集合 ----
+
+    def create_session(self, doctor: Doctor, title: str = "") -> dict:
+        """只登记归属，不预建 checkpoint：首次发消息时 ``respond`` 自己落第一份。"""
+        record = self._container.db.create_session(doctor.id, title.strip())
+        return {"session_id": record["id"]}
+
+    def list_sessions(self, doctor: Doctor, limit: int = 20) -> dict:
+        """列表只读当前页的 checkpoint：一次 20 条 ``get_state`` 可接受，全表扫描不行。"""
+        if not 1 <= limit <= 50:
+            raise ApiError(422, "invalid_query", "limit 必须在 1–50 之间")
+        rows = self._container.db.list_sessions(doctor.id, limit=limit)
+        return {
+            "sessions": [self._list_item(row) for row in rows],
+            "total": self._container.db.count_sessions(doctor.id),
+        }
+
+    def _list_item(self, row: dict) -> dict:
+        values = self._container.store.get(row["id"]).values()
+        inference = values["inference"]
+        # 只取有文本的消息：工具往返的 AIMessage content 为空，不该当「最后一句话」
+        last = None
+        for message in reversed(values.get("messages") or []):
+            content = getattr(message, "content", "")
+            if isinstance(content, str) and content.strip():
+                last = content.strip()
+                break
+        return {
+            "session_id": row["id"],
+            "title": row["title"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+            "stage": inference.stage.value,
+            "evidence_count": len(inference.active_ids()),
+            "last_message": last,
+        }

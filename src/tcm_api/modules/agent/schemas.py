@@ -11,6 +11,10 @@ class MessageRequest(BaseModel):
     text: str = ""  # 长度在 service 里校验，为了给出 400 而不是 422
 
 
+class CreateSessionRequest(BaseModel):
+    title: str = ""
+
+
 class EvidenceAdd(BaseModel):
     atom_id: str
     raw: str | None = None

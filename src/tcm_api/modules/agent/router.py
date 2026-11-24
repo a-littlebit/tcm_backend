@@ -8,7 +8,12 @@ from tcm_agent.events import done
 from ...container import Container
 from ...deps import Doctor, current_doctor, get_container
 from ...errors import ApiError
-from .schemas import EvidencePatch, MessageRequest, ModalityRequest
+from .schemas import (
+    CreateSessionRequest,
+    EvidencePatch,
+    MessageRequest,
+    ModalityRequest,
+)
 from .service import AgentService
 
 router = APIRouter(prefix="/api/v1", tags=["agent"])
@@ -28,13 +33,36 @@ def _stream_response(body) -> StreamingResponse:
     return StreamingResponse(body, media_type="text/event-stream", headers=SSE_HEADERS)
 
 
+# ---- 会话集合 ----
+# 注意：这两条必须声明在 /sessions/{session_id} 之前。FastAPI 按声明顺序匹配，
+# 否则 GET /sessions 会被当成 session_id="sessions"，永远进不到这里。
+
+
+@router.post("/sessions", status_code=201)
+def create_session(
+    body: CreateSessionRequest,
+    container: Container = Depends(get_container),
+    doctor: Doctor = Depends(current_doctor),
+) -> dict:
+    return AgentService(container).create_session(doctor, body.title)
+
+
+@router.get("/sessions")
+def list_sessions(
+    limit: int = Query(20),
+    container: Container = Depends(get_container),
+    doctor: Doctor = Depends(current_doctor),
+) -> dict:
+    return AgentService(container).list_sessions(doctor, limit)
+
+
 @router.get("/sessions/{session_id}")
 def get_session(
     session_id: str,
     container: Container = Depends(get_container),
     doctor: Doctor = Depends(current_doctor),
 ) -> dict:
-    return AgentService(container).snapshot(session_id)
+    return AgentService(container).snapshot(session_id, doctor)
 
 
 @router.post("/sessions/{session_id}/messages")
@@ -45,7 +73,7 @@ async def post_message(
     doctor: Doctor = Depends(current_doctor),
 ) -> StreamingResponse:
     service = AgentService(container)
-    run = service.start_run(session_id, body.text)
+    run = service.start_run(session_id, body.text, doctor)
 
     async def frames():
         yield _sse("run_started", {"run_id": run.run_id, "turn": run.turn})
@@ -65,7 +93,7 @@ async def get_stream(
     if origin not in ("begin", "now"):
         raise ApiError(422, "invalid_query", "from 只能是 begin 或 now")
     service = AgentService(container)
-    run = service.current_run(session_id)
+    run = service.current_run(session_id, doctor)
 
     async def frames():
         if run is None:
@@ -86,7 +114,7 @@ async def patch_evidence(
     container: Container = Depends(get_container),
     doctor: Doctor = Depends(current_doctor),
 ) -> dict:
-    return await AgentService(container).patch_evidence(session_id, body)
+    return await AgentService(container).patch_evidence(session_id, body, doctor)
 
 
 @router.post("/sessions/{session_id}/modality")
@@ -96,7 +124,7 @@ async def post_modality(
     container: Container = Depends(get_container),
     doctor: Doctor = Depends(current_doctor),
 ) -> dict:
-    return await AgentService(container).upload_modality(session_id, body)
+    return await AgentService(container).upload_modality(session_id, body, doctor)
 
 
 @router.get("/catalog/symptoms")

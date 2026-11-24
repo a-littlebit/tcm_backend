@@ -274,6 +274,21 @@ class AppDB:
             ).fetchall()
         return {str(pid): str(ts) for pid, ts in rows}
 
+    def list_sessions_by_patient(
+        self, patient_id: str, *, limit: int = 200
+    ) -> list[dict]:
+        """按就诊时间正序返回（created_at 是「这次就诊开始」的时间）。
+
+        rowid 兜底：同一秒建两次会话时 uuid 排序会打乱时间轴。
+        """
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT {self._SESSION_COLUMNS} FROM session "
+                "WHERE patient_id = ? ORDER BY created_at ASC, rowid ASC LIMIT ?",
+                (patient_id, limit),
+            ).fetchall()
+        return [_row_to_dict(r, self._SESSION_COLUMNS) for r in rows]
+
     # ---- 量表 ----
 
     _SCALE_COLUMNS = (

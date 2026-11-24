@@ -18,6 +18,7 @@ from .errors import install_handlers
 
 def _routers() -> list:
     from .modules.agent.router import router as agent_router
+    from .modules.advice.router import router as advice_router
     from .modules.auth.router import router as auth_router
     from .modules.graph.router import router as graph_router
     from .modules.patient.router import router as patient_router
@@ -35,6 +36,7 @@ def _routers() -> list:
         scale_router,
         constitution_router,
         review_router,
+        advice_router,
     ]
 
 

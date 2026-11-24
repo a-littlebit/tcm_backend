@@ -20,7 +20,26 @@ CREATE TABLE IF NOT EXISTS app_meta (
 );
 """
 
-MIGRATIONS: list[tuple[int, str]] = [(1, SCHEMA_V1)]
+SCHEMA_V2 = """
+CREATE TABLE IF NOT EXISTS user (
+    id            TEXT PRIMARY KEY,
+    username      TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    display_name  TEXT NOT NULL DEFAULT '',
+    created_at    TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS session (
+    id         TEXT PRIMARY KEY,
+    owner_id   TEXT NOT NULL,
+    title      TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_session_owner
+    ON session(owner_id, updated_at DESC);
+"""
+
+MIGRATIONS: list[tuple[int, str]] = [(1, SCHEMA_V1), (2, SCHEMA_V2)]
 LATEST = MIGRATIONS[-1][0]
 
 

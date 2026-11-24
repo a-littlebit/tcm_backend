@@ -35,7 +35,7 @@ def test_container_builds_store_and_db(tmp_path, fake_repo) -> None:
     )
 
     assert container.store is not None
-    assert container.db.schema_version() == 2
+    assert container.db.schema_version() == 3
     assert container.llm is None
     assert container.store.get("s1").values()["inference"].stage == "created"
     container.close()

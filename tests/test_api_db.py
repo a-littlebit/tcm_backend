@@ -11,9 +11,9 @@ def _db(tmp_path: Path) -> AppDB:
 
 def test_migrate_is_idempotent(tmp_path) -> None:
     db = _db(tmp_path)
-    assert db.schema_version() == 2
+    assert db.schema_version() == 3
     db.migrate()  # 再跑一次不报错
-    assert db.schema_version() == 2
+    assert db.schema_version() == 3
     db.close()
 
 
@@ -31,9 +31,9 @@ def test_save_payload_is_idempotent_per_session_kind_sha(tmp_path) -> None:
     db.close()
 
 
-def test_migration_reaches_v2(tmp_path) -> None:
+def test_migration_reaches_v3(tmp_path) -> None:
     db = _db(tmp_path)
-    assert db.schema_version() == 2
+    assert db.schema_version() == 3
 
     tables = {
         row[0]
@@ -41,12 +41,12 @@ def test_migration_reaches_v2(tmp_path) -> None:
             "SELECT name FROM sqlite_master WHERE type = 'table'"
         )
     }
-    assert {"user", "session", "raw_payload", "app_meta"} <= tables
+    assert {"patient", "user", "session", "raw_payload", "app_meta"} <= tables
     db.close()
 
 
-def test_v1_data_survives_upgrade_to_v2(tmp_path) -> None:
-    """已跑过 v1 的库升级到 v2 不能丢 raw_payload 数据。"""
+def test_v1_data_survives_upgrade_to_v3(tmp_path) -> None:
+    """已跑过 v1 的库升级到 v3 不能丢 raw_payload 数据。"""
     from tcm_api import migrations
 
     db = AppDB(tmp_path / "app.db")
@@ -61,6 +61,6 @@ def test_v1_data_survives_upgrade_to_v2(tmp_path) -> None:
     )
     db._conn.commit()
 
-    assert db.migrate() == 2
+    assert db.migrate() == 3
     assert db.get_payload("p1") == "{}"
     db.close()

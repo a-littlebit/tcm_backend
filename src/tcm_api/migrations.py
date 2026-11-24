@@ -39,7 +39,30 @@ CREATE INDEX IF NOT EXISTS idx_session_owner
     ON session(owner_id, updated_at DESC);
 """
 
-MIGRATIONS: list[tuple[int, str]] = [(1, SCHEMA_V1), (2, SCHEMA_V2)]
+SCHEMA_V3 = """
+CREATE TABLE IF NOT EXISTS patient (
+    id           TEXT PRIMARY KEY,
+    owner_id     TEXT NOT NULL,
+    name         TEXT NOT NULL,
+    gender       TEXT NOT NULL DEFAULT '',
+    age          INTEGER,
+    phone        TEXT NOT NULL DEFAULT '',
+    past_history TEXT NOT NULL DEFAULT '',
+    allergy      TEXT NOT NULL DEFAULT '',
+    note         TEXT NOT NULL DEFAULT '',
+    created_at   TEXT NOT NULL,
+    updated_at   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_patient_owner
+    ON patient(owner_id, updated_at DESC);
+ALTER TABLE session ADD COLUMN patient_id TEXT;
+"""
+
+MIGRATIONS: list[tuple[int, str]] = [
+    (1, SCHEMA_V1),
+    (2, SCHEMA_V2),
+    (3, SCHEMA_V3),
+]
 LATEST = MIGRATIONS[-1][0]
 
 

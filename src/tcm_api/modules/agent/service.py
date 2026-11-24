@@ -62,12 +62,27 @@ class AgentService:
     # ---- 目录 ----
 
     def catalog(self) -> dict:
+        """全部 L1 原子按「轴 → 类」分组；面板选择器与舌脉录入共用这一份。"""
         atoms = self._container.deps.repo.atoms()
+        grouped: dict[str, dict[str, list[dict]]] = {}
+        for atom_id, record in sorted(atoms.items()):
+            axis = str(record.get("axis") or "问诊")
+            category = str(record.get("category") or "其他")
+            grouped.setdefault(axis, {}).setdefault(category, []).append({
+                "atom_id": atom_id,
+                "name": record["name"],
+                "definition": record.get("definition", ""),
+            })
         return {
-            "atoms": [
-                {"atom_id": atom_id, "name": record["name"]}
-                for atom_id, record in atoms.items()
-                if atom_id.startswith("L1-S")
+            "axes": [
+                {
+                    "axis": axis,
+                    "categories": [
+                        {"category": category, "atoms": rows}
+                        for category, rows in categories.items()
+                    ],
+                }
+                for axis, categories in grouped.items()
             ]
         }
 

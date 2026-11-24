@@ -12,22 +12,30 @@ import pytest
 from tcm_inference.steps.base import Deps
 
 
-def _atom(atom_id: str, name: str) -> dict:
-    return {"id": atom_id, "name": name, "recognition_cap": 1.0}
+def _atom(atom_id: str, name: str, axis: str = "问诊",
+          category: str = "脘腹", definition: str = "") -> dict:
+    return {
+        "id": atom_id,
+        "name": name,
+        "axis": axis,
+        "category": category,
+        "definition": definition or f"{name}的释义",
+        "recognition_cap": 1.0,
+    }
 
 
 ATOMS = {
     "L1-S001": _atom("L1-S001", "胃脘隐痛"),
     "L1-S002": _atom("L1-S002", "喜温喜按"),
-    "L1-S003": _atom("L1-S003", "口苦"),
-    "L1-S004": _atom("L1-S004", "食欲不振"),
-    "L1-S005": _atom("L1-S005", "大便溏薄"),
+    "L1-S003": _atom("L1-S003", "口苦", "问诊", "口腔"),
+    "L1-S004": _atom("L1-S004", "食欲不振", "问诊", "饮食"),
+    "L1-S005": _atom("L1-S005", "大便溏薄", "问诊", "二便"),
     "L1-S006": _atom("L1-S006", "恶心呕吐"),
     "L1-S007": _atom("L1-S007", "脘腹痞满"),
-    "L1-T001": _atom("L1-T001", "舌淡"),
-    "L1-T002": _atom("L1-T002", "苔白"),
-    "L1-T003": _atom("L1-T003", "脉沉弱"),
-    "L1-P001": _atom("L1-P001", "脉弦"),
+    "L1-T001": _atom("L1-T001", "舌淡", "舌象", "舌色"),
+    "L1-T002": _atom("L1-T002", "苔白", "舌象", "苔色"),
+    "L1-T003": _atom("L1-T003", "脉沉弱", "脉象", "脉势"),
+    "L1-P001": _atom("L1-P001", "脉弦", "脉象", "脉形"),
 }
 
 TERM_INDEX = {a["name"]: [(aid, 1.0)] for aid, a in ATOMS.items()}

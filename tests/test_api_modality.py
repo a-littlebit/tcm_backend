@@ -4,9 +4,7 @@ import pytest
 
 from tcm_api.app import create_app
 
-from api_support import make_client, make_container
-
-SID = "demo-001"
+from api_support import make_client, make_container, new_session, sign_in
 
 TONGUE = {
     "schema_version": "tongue_atoms.v1",
@@ -37,9 +35,12 @@ def context(fake_deps, tmp_path):
 async def test_tongue_upload_stores_payload_and_evidence(context) -> None:
     container, app = context
     async with make_client(app) as client:
+        headers = await sign_in(client)
+        session_id = await new_session(client, headers)
         response = await client.post(
-            f"/api/v1/sessions/{SID}/modality",
+            f"/api/v1/sessions/{session_id}/modality",
             json={"kind": "tongue", "payload": TONGUE},
+            headers=headers,
         )
 
     assert response.status_code == 200
@@ -57,13 +58,17 @@ async def test_tongue_upload_stores_payload_and_evidence(context) -> None:
 async def test_duplicate_upload_reuses_payload_row(context) -> None:
     container, app = context
     async with make_client(app) as client:
+        headers = await sign_in(client)
+        session_id = await new_session(client, headers)
         first = await client.post(
-            f"/api/v1/sessions/{SID}/modality",
+            f"/api/v1/sessions/{session_id}/modality",
             json={"kind": "tongue", "payload": TONGUE},
+            headers=headers,
         )
         second = await client.post(
-            f"/api/v1/sessions/{SID}/modality",
+            f"/api/v1/sessions/{session_id}/modality",
             json={"kind": "tongue", "payload": TONGUE},
+            headers=headers,
         )
 
     ref_a = {e["atom_id"]: e["raw_payload_ref"] for e in first.json()["evidence"]}
@@ -75,9 +80,12 @@ async def test_duplicate_upload_reuses_payload_row(context) -> None:
 async def test_invalid_tongue_payload_rejected(context) -> None:
     container, app = context
     async with make_client(app) as client:
+        headers = await sign_in(client)
+        session_id = await new_session(client, headers)
         response = await client.post(
-            f"/api/v1/sessions/{SID}/modality",
+            f"/api/v1/sessions/{session_id}/modality",
             json={"kind": "tongue", "payload": {"schema_version": "v0"}},
+            headers=headers,
         )
 
     assert response.status_code == 422
@@ -88,14 +96,17 @@ async def test_invalid_tongue_payload_rejected(context) -> None:
 async def test_pulse_atoms_accepted_and_doctor_correction(context) -> None:
     container, app = context
     async with make_client(app) as client:
+        headers = await sign_in(client)
+        session_id = await new_session(client, headers)
         response = await client.post(
-            f"/api/v1/sessions/{SID}/modality",
+            f"/api/v1/sessions/{session_id}/modality",
             json={
                 "kind": "pulse",
                 "payload": {"atoms": [{"atom_id": "L1-P001", "confidence": 0.88}]},
                 "source": "doctor",
                 "corrected_from": "pulse_device",
             },
+            headers=headers,
         )
 
     row = next(e for e in response.json()["evidence"] if e["atom_id"] == "L1-P001")
@@ -107,9 +118,12 @@ async def test_pulse_atoms_accepted_and_doctor_correction(context) -> None:
 async def test_bad_pulse_atom_rejected(context) -> None:
     container, app = context
     async with make_client(app) as client:
+        headers = await sign_in(client)
+        session_id = await new_session(client, headers)
         response = await client.post(
-            f"/api/v1/sessions/{SID}/modality",
+            f"/api/v1/sessions/{session_id}/modality",
             json={"kind": "pulse", "payload": {"atoms": [{"atom_id": "L1-S001"}]}},
+            headers=headers,
         )
 
     assert response.status_code == 422

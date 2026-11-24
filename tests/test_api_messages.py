@@ -7,10 +7,14 @@ import pytest
 from tcm_agent.events import Event, done
 from tcm_api.app import create_app
 
-from api_support import make_client, make_container, parse_frames
+from api_support import (
+    make_client,
+    make_container,
+    new_session,
+    parse_frames,
+    sign_in,
+)
 from test_agent_flow import FakeLLM, say, tool
-
-SID = "demo-001"
 
 
 @pytest.fixture
@@ -29,14 +33,22 @@ async def test_message_streams_full_event_sequence(fake_deps, tmp_path) -> None:
     app = create_app(container=container)
 
     async with make_client(app) as client:
+        headers = await sign_in(client)
+        session_id = await new_session(client, headers)
+
         async with client.stream(
-            "POST", f"/api/v1/sessions/{SID}/messages", json={"text": "胃隐隐作痛"}
+            "POST",
+            f"/api/v1/sessions/{session_id}/messages",
+            json={"text": "胃隐隐作痛"},
+            headers=headers,
         ) as response:
             assert response.status_code == 200
             assert response.headers["content-type"].startswith("text/event-stream")
             frames = await parse_frames(response)
 
-        view = (await client.get(f"/api/v1/sessions/{SID}")).json()
+        view = (
+            await client.get(f"/api/v1/sessions/{session_id}", headers=headers)
+        ).json()
 
     names = [name for name, _ in frames]
     assert names[0] == "run_started"
@@ -57,7 +69,11 @@ async def test_stream_without_active_run_returns_done(fake_deps, tmp_path) -> No
     app = create_app(container=container)
 
     async with make_client(app) as client:
-        async with client.stream("GET", f"/api/v1/sessions/{SID}/stream") as response:
+        headers = await sign_in(client)
+        session_id = await new_session(client, headers)
+        async with client.stream(
+            "GET", f"/api/v1/sessions/{session_id}/stream", headers=headers
+        ) as response:
             assert response.status_code == 200
             frames = await parse_frames(response)
 
@@ -77,9 +93,13 @@ async def test_stream_replays_buffered_events(fake_deps, tmp_path) -> None:
         yield done("m1")
 
     async with make_client(app) as client:
-        run = container.hub.start(SID, 1, slow_source())
+        headers = await sign_in(client)
+        session_id = await new_session(client, headers)
+        run = container.hub.start(session_id, 1, slow_source())
         async with client.stream(
-            "GET", f"/api/v1/sessions/{SID}/stream?from=begin"
+            "GET",
+            f"/api/v1/sessions/{session_id}/stream?from=begin",
+            headers=headers,
         ) as response:
             frames = await parse_frames(response)
 
@@ -98,9 +118,13 @@ async def test_message_rejected_while_busy(fake_deps, tmp_path) -> None:
         await asyncio.sleep(0.2)
 
     async with make_client(app) as client:
-        container.hub.start(SID, 1, slow_source())
+        headers = await sign_in(client)
+        session_id = await new_session(client, headers)
+        container.hub.start(session_id, 1, slow_source())
         response = await client.post(
-            f"/api/v1/sessions/{SID}/messages", json={"text": "再来一句"}
+            f"/api/v1/sessions/{session_id}/messages",
+            json={"text": "再来一句"},
+            headers=headers,
         )
 
     assert response.status_code == 409
@@ -114,8 +138,12 @@ async def test_message_requires_llm(fake_deps, tmp_path) -> None:
     app = create_app(container=container)
 
     async with make_client(app) as client:
+        headers = await sign_in(client)
+        session_id = await new_session(client, headers)
         response = await client.post(
-            f"/api/v1/sessions/{SID}/messages", json={"text": "胃痛"}
+            f"/api/v1/sessions/{session_id}/messages",
+            json={"text": "胃痛"},
+            headers=headers,
         )
 
     assert response.status_code == 503
@@ -129,8 +157,12 @@ async def test_empty_text_rejected(fake_deps, tmp_path) -> None:
     app = create_app(container=container)
 
     async with make_client(app) as client:
+        headers = await sign_in(client)
+        session_id = await new_session(client, headers)
         response = await client.post(
-            f"/api/v1/sessions/{SID}/messages", json={"text": "   "}
+            f"/api/v1/sessions/{session_id}/messages",
+            json={"text": "   "},
+            headers=headers,
         )
 
     assert response.status_code == 400

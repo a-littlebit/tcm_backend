@@ -3,9 +3,7 @@ import pytest
 from tcm_api.app import create_app
 from tcm_inference.domain.state import Stage
 
-from api_support import make_client, make_container
-
-SID = "demo-001"
+from api_support import make_client, make_container, new_session, sign_in
 
 
 @pytest.fixture
@@ -21,13 +19,23 @@ def context(fake_deps, tmp_path):
     container.close()
 
 
+def _force_stage(container, session_id: str, stage: Stage) -> None:
+    """把会话推到指定阶段，测「阶段锁定」这类前置条件。"""
+    session = container.store.get(session_id)
+    state = session.values()["inference"].model_copy(update={"stage": stage})
+    container.store.graph.update_state(session.config, {"inference": state})
+
+
 @pytest.mark.anyio
 async def test_patch_adds_doctor_evidence(context) -> None:
     container, app = context
     async with make_client(app) as client:
+        headers = await sign_in(client)
+        session_id = await new_session(client, headers)
         response = await client.patch(
-            f"/api/v1/sessions/{SID}/evidence",
+            f"/api/v1/sessions/{session_id}/evidence",
             json={"add": [{"atom_id": "L1-S001", "raw": "胃里堵", "confidence": 0.9}]},
+            headers=headers,
         )
 
     assert response.status_code == 200
@@ -44,13 +52,17 @@ async def test_patch_adds_doctor_evidence(context) -> None:
 async def test_patch_remove_marks_removed_by_doctor(context) -> None:
     container, app = context
     async with make_client(app) as client:
+        headers = await sign_in(client)
+        session_id = await new_session(client, headers)
         await client.patch(
-            f"/api/v1/sessions/{SID}/evidence",
+            f"/api/v1/sessions/{session_id}/evidence",
             json={"add": [{"atom_id": "L1-S001"}]},
+            headers=headers,
         )
         response = await client.patch(
-            f"/api/v1/sessions/{SID}/evidence",
+            f"/api/v1/sessions/{session_id}/evidence",
             json={"remove": [{"atom_id": "L1-S001", "reason": "患者否认"}]},
+            headers=headers,
         )
 
     row = response.json()["evidence"][0]
@@ -62,9 +74,12 @@ async def test_patch_remove_marks_removed_by_doctor(context) -> None:
 async def test_patch_rejects_unknown_atom(context) -> None:
     container, app = context
     async with make_client(app) as client:
+        headers = await sign_in(client)
+        session_id = await new_session(client, headers)
         response = await client.patch(
-            f"/api/v1/sessions/{SID}/evidence",
+            f"/api/v1/sessions/{session_id}/evidence",
             json={"add": [{"atom_id": "L1-X-OTHER"}]},
+            headers=headers,
         )
 
     assert response.status_code == 422
@@ -75,7 +90,11 @@ async def test_patch_rejects_unknown_atom(context) -> None:
 async def test_patch_rejects_empty_change(context) -> None:
     container, app = context
     async with make_client(app) as client:
-        response = await client.patch(f"/api/v1/sessions/{SID}/evidence", json={})
+        headers = await sign_in(client)
+        session_id = await new_session(client, headers)
+        response = await client.patch(
+            f"/api/v1/sessions/{session_id}/evidence", json={}, headers=headers
+        )
 
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "empty_change"
@@ -84,14 +103,15 @@ async def test_patch_rejects_empty_change(context) -> None:
 @pytest.mark.anyio
 async def test_patch_rejected_when_stage_locked(context) -> None:
     container, app = context
-    session = container.store.get(SID)
-    state = session.values()["inference"].model_copy(update={"stage": Stage.DIAGNOSED})
-    container.store.graph.update_state(session.config, {"inference": state})
-
     async with make_client(app) as client:
+        headers = await sign_in(client)
+        session_id = await new_session(client, headers)
+        _force_stage(container, session_id, Stage.DIAGNOSED)
+
         response = await client.patch(
-            f"/api/v1/sessions/{SID}/evidence",
+            f"/api/v1/sessions/{session_id}/evidence",
             json={"add": [{"atom_id": "L1-S001"}]},
+            headers=headers,
         )
 
     assert response.status_code == 409
@@ -101,13 +121,15 @@ async def test_patch_rejected_when_stage_locked(context) -> None:
 @pytest.mark.anyio
 async def test_patch_rejected_when_frozen(context) -> None:
     container, app = context
-    session = container.store.get(SID)
-    state = session.values()["inference"].model_copy(update={"stage": Stage.HALTED})
-    container.store.graph.update_state(session.config, {"inference": state})
-
     async with make_client(app) as client:
+        headers = await sign_in(client)
+        session_id = await new_session(client, headers)
+        _force_stage(container, session_id, Stage.HALTED)
+
         response = await client.patch(
-            f"/api/v1/sessions/{SID}/evidence", json={"add": [{"atom_id": "L1-S001"}]}
+            f"/api/v1/sessions/{session_id}/evidence",
+            json={"add": [{"atom_id": "L1-S001"}]},
+            headers=headers,
         )
 
     assert response.status_code == 409

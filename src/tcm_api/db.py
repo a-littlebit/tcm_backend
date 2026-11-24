@@ -11,6 +11,20 @@ from pathlib import Path
 
 from . import migrations
 
+_USER_COLUMNS = "id, username, display_name, created_at"
+_USER_WITH_HASH = "id, username, password_hash, display_name, created_at"
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _row_to_dict(row, columns: str) -> dict | None:
+    """``columns`` 是同一份 SQL 列清单的字符串，用它给 row 起名，避免手写下标。"""
+    if row is None:
+        return None
+    return dict(zip([c.strip() for c in columns.split(",")], row))
+
 
 class AppDB:
     def __init__(self, path: str | Path) -> None:
@@ -60,6 +74,60 @@ class AppDB:
                 "SELECT body FROM raw_payload WHERE id = ?", (payload_id,)
             ).fetchone()
         return str(row[0]) if row else None
+
+    # ---- user ----
+
+    def create_user(self, username: str, password_hash: str, display_name: str) -> dict:
+        """建用户；用户名重复抛 ``ValueError``（由 service 映射成 409）。"""
+        user_id = uuid.uuid4().hex
+        created_at = _now()
+        with self._lock, self._conn:
+            exists = self._conn.execute(
+                "SELECT 1 FROM user WHERE username = ?", (username,)
+            ).fetchone()
+            if exists:
+                raise ValueError(f"用户名已存在：{username}")
+            self._conn.execute(
+                "INSERT INTO user(id, username, password_hash, display_name, created_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (user_id, username, password_hash, display_name, created_at),
+            )
+        return {
+            "id": user_id,
+            "username": username,
+            "display_name": display_name,
+            "created_at": created_at,
+        }
+
+    def get_user(self, user_id: str) -> dict | None:
+        """常规读法：**不带** ``password_hash``。"""
+        with self._lock:
+            row = self._conn.execute(
+                f"SELECT {_USER_COLUMNS} FROM user WHERE id = ?", (user_id,)
+            ).fetchone()
+        return _row_to_dict(row, _USER_COLUMNS)
+
+    def get_user_by_username_with_hash(self, username: str) -> dict | None:
+        """登录校验专用：唯一带出 ``password_hash`` 的读法。"""
+        with self._lock:
+            row = self._conn.execute(
+                f"SELECT {_USER_WITH_HASH} FROM user WHERE username = ?", (username,)
+            ).fetchone()
+        return _row_to_dict(row, _USER_WITH_HASH)
+
+    def update_display_name(self, user_id: str, display_name: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE user SET display_name = ? WHERE id = ?",
+                (display_name, user_id),
+            )
+
+    def update_password(self, user_id: str, password_hash: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE user SET password_hash = ? WHERE id = ?",
+                (password_hash, user_id),
+            )
 
     def close(self) -> None:
         with self._lock:

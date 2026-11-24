@@ -7,6 +7,21 @@
 
 ## 启动
 
+Windows 本地用脚本（首次运行会从 `.env.example` 生成 `.env` 并写入随机 JWT 密钥）：
+
+```powershell
+# 在 backend/inference 目录
+./start.ps1                     # 单端口：API + 前端 dist（存在即托管）
+./start.ps1 -Port 8010 -Reload  # 开发模式，改代码自动重载
+./start.ps1 -NoWeb              # 只开 /api
+./start.ps1 -BundleDir D:/workspace/src/tcm/dist/bundle-2026.11.23.1
+```
+
+双击 `start.cmd` 等价于运行 `start.ps1`（用 `-ExecutionPolicy Bypass` 转调，不改系统设置）。
+脚本会前置检查发布包、ONNX 模型、Neo4j 口令与端口、目标端口占用；缺发布包直接拒绝启动。
+
+手工启动（Linux / CI）：
+
 ```bash
 export TCM_BUNDLE_DIR=D:/workspace/src/tcm/dist/bundle-2026.11.23.1
 export TCM_NEO4J_PASSWORD=...        # 图谱知识
@@ -19,6 +34,9 @@ export TCM_API_JWT_SECRET=$(python -c "import secrets;print(secrets.token_urlsaf
 uv sync --extra dev
 uvicorn tcm_api.app:create_app --factory --host 0.0.0.0 --port 8000 --workers 1
 ```
+
+配置项可写在本目录的 `.env`（`TCM_*` 与 `TCM_API_*` 共用一份文件），环境变量优先于 `.env`。
+演示时再加 `TCM_API_WEB_DIR=../tcm_frontend/dist` 即可单端口托管页面。
 
 两个硬要求：
 

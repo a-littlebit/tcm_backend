@@ -120,3 +120,19 @@ def test_backtrack_drops_stale_accompany_answers() -> None:
     changed = {k: v for k, v in changed.items() if k != "acc:sleep"}
     result = tree.advance(changed)
     assert result["done"] is True
+
+def test_supplement_questions_have_concrete_referent() -> None:
+    """补充题题干必须带具体症状，否则「是/否」没有所指。"""
+    answers = {
+        "organic": "no",
+        "A": "no", "C": "yes", "F": "yes",     # 核心 2
+        "acc:sweat": "yes", "acc:sleep": "yes",  # 伴随 2
+    }
+    step = tree.advance(answers)
+    assert step["step"] == "supplement"
+    assert "易醒" in step["question"]["title"]
+    assert "失眠" in step["question"]["title"]
+    assert step["question"]["options"] == [
+        {"value": "yes", "label": "是"},
+        {"value": "no", "label": "否"},
+    ]

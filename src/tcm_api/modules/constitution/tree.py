@@ -47,8 +47,9 @@ ACCOMPANY: tuple[tuple[str, str, str], ...] = (
 )
 
 SUPPLEMENT: tuple[tuple[str, str], ...] = (
-    ("sleep", "最近睡眠质量如何？"),
-    ("mood", "最近情绪状态如何？"),
+    # 题干必须带具体所指，否则「是/否」没有意义。旧项目原题即此写法。
+    ("sleep", "最近是否有易醒 / 多梦 / 失眠？"),
+    ("mood", "最近是否容易焦虑 / 情绪低落？"),
 )
 
 BASIC_KEYS = {"organic", "gender"}

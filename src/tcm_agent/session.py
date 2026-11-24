@@ -167,6 +167,22 @@ class Session:
         self._commit(state)
         return self.snapshot()
 
+    async def apply_modality(self, evidences, raw_payload_ref: str):
+        """舌象 / 脉象结果写入证据，并挂上原始 payload 的引用。
+
+        同一个原子再写一次就是覆盖（:meth:`InferenceState.with_evidence` 的语义），
+        因此医生修正天然覆盖模型识别值，不需要额外的「替换」逻辑。
+        """
+        self._require_writable()
+        state = self.values()["inference"]
+        for evidence in evidences:
+            state = state.with_evidence(
+                evidence.model_copy(update={"raw_payload_ref": raw_payload_ref})
+            )
+        state = redflag_step.run(state, self._deps)
+        self._commit(state)
+        return self.snapshot()
+
     # ---- 写 ----
 
     async def respond(self, text: str) -> AsyncIterator[events.Event]:

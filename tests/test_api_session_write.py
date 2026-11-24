@@ -73,3 +73,25 @@ def test_apply_evidence_rejected_when_stage_locked(fake_deps) -> None:
         ))
     assert info.value.code == "stage_not_editable"
     store.close()
+
+
+def test_apply_modality_writes_ref_and_overrides(fake_deps) -> None:
+    store = _store(fake_deps)
+    session = store.get("s1")
+
+    async def run():
+        await session.apply_evidence(add=[Evidence(
+            atom_id="L1-T001", source="tongue_model", confidence=0.8)])
+        return await session.apply_modality(
+            [Evidence(atom_id="L1-T001", source="doctor", confidence=0.95,
+                      corrected_from="tongue_model")],
+            raw_payload_ref="payload-1",
+        )
+
+    view = asyncio.run(run())
+    row = next(e for e in view.evidence if e.atom_id == "L1-T001")
+    assert row.source == "doctor"
+    assert row.confidence == 0.95          # 医生修正覆盖模型值
+    assert row.raw_payload_ref == "payload-1"
+    assert row.status == "active"
+    store.close()

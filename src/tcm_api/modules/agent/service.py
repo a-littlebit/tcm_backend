@@ -12,6 +12,7 @@ from tcm_agent.session import Session, SessionWriteRejected
 
 from ...container import Container
 from ...errors import ApiError
+from .runs import Run
 
 SESSION_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
@@ -55,3 +56,26 @@ class AgentService:
                 if atom_id.startswith("L1-S")
             ]
         }
+
+    # ---- 对话 ----
+
+    def start_run(self, session_id: str, text: str) -> Run:
+        session = self.session(session_id)
+        content = (text or "").strip()
+        if not content:
+            raise ApiError(400, "empty_text", "请输入内容后再发送")
+        limit = self._container.settings.max_text_chars
+        if len(content) > limit:
+            raise ApiError(400, "text_too_long", f"单条消息不能超过 {limit} 字")
+        # 会话状态先于服务状态：忙时给出的是这一轮的信息，而不是配置问题
+        if self._container.hub.active(session_id) is not None:
+            raise ApiError(409, "session_busy", "本会话还有一轮未结束")
+        if self._container.llm is None:
+            raise ApiError(503, "llm_unavailable", "服务未配置可用的大模型，暂不能对话")
+
+        turn = int(session.values().get("turn") or 0) + 1
+        return self._container.hub.start(session_id, turn, session.respond(content))
+
+    def current_run(self, session_id: str) -> Run | None:
+        self.session(session_id)  # 只做 id 校验
+        return self._container.hub.current(session_id)

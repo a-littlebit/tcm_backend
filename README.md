@@ -7,12 +7,15 @@ ingest → normalize → diagnose → followup → formulas → ancient
 ```
 
 运行期只依赖 **Neo4j** 与发布包（`bundle/`），不依赖原型仓库、不装 torch、不引入
-FastAPI / Redis / 消息队列。本仓库只做 service 层与 Pydantic DTO，接口留给上层 Agent。
+Redis / 消息队列。仓库包含三层：`tcm_inference`（推理）、`tcm_agent`（医生端 Agent
+会话与工具）、`tcm_api`（HTTP 接口，见 `docs/api.md`）。
 
 ## 目录
 
 ```
 inference/
+├── src/tcm_api/             HTTP 层：装配、鉴权接缝、Agent 模块路由、RunHub
+├── src/tcm_agent/           Agent 会话：阶段工具矩阵、SSE 事件、checkpointer
 ├── src/tcm_inference/
 │   ├── config.py          Settings（TCM_ 前缀环境变量）
 │   ├── domain/            Evidence / State / Result（纯数据）
@@ -32,6 +35,17 @@ inference/
 ├── bundle/                发布包挂载点（.gitignore，不入库）
 └── artifacts/             向量与 ONNX 模型（.gitignore，不入库）
 ```
+
+## HTTP 服务
+
+```bash
+export TCM_API_DATA_DIR=./var
+uvicorn tcm_api.app:create_app --factory --port 8000 --workers 1
+curl -s localhost:8000/healthz
+```
+
+单 worker 是硬要求（进行中的轮次是进程内内存）。接口清单、SSE 帧格式与错误码见
+`docs/api.md`。
 
 ## Quickstart
 

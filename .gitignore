@@ -4,3 +4,4 @@ __pycache__/
 bundle/
 artifacts/
 .pytest_cache/
+var/

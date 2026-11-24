@@ -1,0 +1,51 @@
+"""app.db 的表结构版本。只增不改：新模块加表时追加一条 MIGRATIONS。"""
+
+from __future__ import annotations
+
+import sqlite3
+
+SCHEMA_V1 = """
+CREATE TABLE IF NOT EXISTS raw_payload (
+    id          TEXT PRIMARY KEY,
+    session_id  TEXT NOT NULL,
+    kind        TEXT NOT NULL,
+    sha256      TEXT NOT NULL,
+    body        TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    UNIQUE (session_id, kind, sha256)
+);
+CREATE TABLE IF NOT EXISTS app_meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"""
+
+MIGRATIONS: list[tuple[int, str]] = [(1, SCHEMA_V1)]
+LATEST = MIGRATIONS[-1][0]
+
+
+def current_version(conn: sqlite3.Connection) -> int:
+    """读已应用的版本；表还不存在时视为 0。"""
+    try:
+        row = conn.execute(
+            "SELECT value FROM app_meta WHERE key = 'schema_version'"
+        ).fetchone()
+    except sqlite3.OperationalError:
+        return 0
+    return int(row[0]) if row else 0
+
+
+def apply(conn: sqlite3.Connection) -> int:
+    version = current_version(conn)
+    for target, script in MIGRATIONS:
+        if target <= version:
+            continue
+        conn.executescript(script)
+        conn.execute(
+            "INSERT INTO app_meta(key, value) VALUES('schema_version', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (str(target),),
+        )
+        conn.commit()
+        version = target
+    return version

@@ -10,6 +10,7 @@ from tcm_inference.service import InferenceService
 from tcm_inference.steps.base import Deps
 
 from . import diagnose as diagnose_tools
+from . import emr as emr_tools
 from . import evidence as evidence_tools
 from . import formula as formula_tools
 from . import recall as recall_tools
@@ -31,5 +32,6 @@ def build_registry(deps: Deps) -> dict[str, ToolSpec]:
         formula_tools.build_recommend(service, deps),
         formula_tools.build_search_ancient(service, deps),
         formula_tools.build_finish(service, deps),
+        emr_tools.build(deps),
     ]
     return {spec.name: spec for spec in specs}

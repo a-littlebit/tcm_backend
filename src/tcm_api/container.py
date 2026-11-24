@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from tcm_agent.session import SessionStore
+from tcm_inference.graph.subgraph import SubgraphExplorer
 from tcm_inference.steps.base import Deps
 
 from .config import ApiSettings
@@ -27,6 +28,7 @@ class Container:
     db: AppDB
     hub: RunHub
     llm: Any = None
+    graph_explorer: Any = None
 
     @classmethod
     def build(cls, settings: ApiSettings | None = None, *, llm=_AUTO) -> "Container":
@@ -97,7 +99,10 @@ class Container:
             ttl_seconds=settings.run_ttl_seconds,
             max_events=settings.max_buffer_events,
         )
-        return cls(settings=settings, deps=deps, store=store, db=db, hub=hub, llm=llm)
+        raw_driver = getattr(deps.repo, "driver", None)
+        explorer = SubgraphExplorer(raw_driver) if raw_driver is not None else None
+        return cls(settings=settings, deps=deps, store=store, db=db, hub=hub,
+                   llm=llm, graph_explorer=explorer)
 
     def close(self) -> None:
         self.hub.close()

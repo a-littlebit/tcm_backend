@@ -90,6 +90,11 @@ class Neo4jRepository:
         except KeyError:
             raise KeyError(f"未知的 Meta key: {key!r}") from None
 
+    @property
+    def driver(self) -> Any:
+        """底层 driver，仅供图谱预览复用；运行期推理一律走内存索引。"""
+        return self._driver
+
     def bundle_version(self) -> str:
         return self._bundle_version
 

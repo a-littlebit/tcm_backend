@@ -1,4 +1,4 @@
-"""API 层配置：只放传输与存储，不放推理参数（那些在 tcm_inference.Settings）。"""
+"""API 层配置：只放传输、认证与存储，不放推理参数（那些在 tcm_inference.Settings）。"""
 
 from pathlib import Path
 
@@ -15,6 +15,11 @@ class ApiSettings(BaseSettings):
     max_text_chars: int = 2000
     max_buffer_events: int = 2000
 
+    # 认证
+    jwt_secret: str = ""
+    jwt_ttl_hours: int = 12
+    min_password_len: int = 8
+
     @property
     def session_db(self) -> Path:
         return self.data_dir / "sessions.db"
@@ -25,3 +30,16 @@ class ApiSettings(BaseSettings):
 
     def ensure_dirs(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)
+
+    def require_jwt_secret(self) -> str:
+        """返回签名密钥；未配置就报错。
+
+        不给随机兜底：随机密钥下每次重启所有 token 静默失效，排查会非常迷惑。
+        宁可起不来。
+        """
+        if not self.jwt_secret or len(self.jwt_secret) < 16:
+            raise ValueError(
+                "未配置 TCM_API_JWT_SECRET（至少 16 字符）。"
+                '可用 python -c "import secrets;print(secrets.token_urlsafe(48))" 生成'
+            )
+        return self.jwt_secret

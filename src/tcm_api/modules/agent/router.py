@@ -97,3 +97,11 @@ async def post_modality(
     doctor: Doctor = Depends(current_doctor),
 ) -> dict:
     return await AgentService(container).upload_modality(session_id, body)
+
+
+@router.get("/catalog/symptoms")
+def get_catalog(
+    container: Container = Depends(get_container),
+    doctor: Doctor = Depends(current_doctor),
+) -> dict:
+    return AgentService(container).catalog()

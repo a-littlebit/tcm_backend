@@ -456,3 +456,22 @@ uvicorn tcm_api.app:create_app --factory --port 8000 --workers 1
 ```
 
 非 `/api` 路径回落 `index.html`（前端路由用 history 模式）；未设置该变量时不托管。
+
+## 舌象客户端
+
+云端不跑舌象推理（算力不足）。推理后端只暴露能力探测：
+
+```http
+GET /api/v1/capabilities      # 免鉴权，tongue.available 恒为 false
+```
+
+舌象识别由本地客户端提供（`D:/workspace/src/tcm_backend/client`，py310 + torch）：
+
+```http
+GET  /api/v1/capabilities         # 本地实现，available 由 tcm_tongue.available() 现算
+POST /api/v1/tongue/analyze       # multipart file → tongue_atoms.v1 payload（含 image 指纹）
+```
+
+识别结果仍通过 `POST /api/v1/sessions/{sid}/modality`（`kind=tongue`）写入，
+payload 顶层的 `image` 块是扩展键，契约校验会忽略、`save_payload` 会原样存档，
+用于把一次识别追溯到具体那张照片（照片本身只留客户端本地）。

@@ -10,6 +10,7 @@ from ...deps import Doctor, current_doctor, get_container
 from ...errors import ApiError
 from .schemas import (
     CreateSessionRequest,
+    EmrPatch,
     EvidencePatch,
     MessageRequest,
     ModalityRequest,
@@ -117,6 +118,26 @@ async def patch_evidence(
     doctor: Doctor = Depends(current_doctor),
 ) -> dict:
     return await AgentService(container).patch_evidence(session_id, body, doctor)
+
+
+@router.patch("/sessions/{session_id}/emr")
+async def patch_emr(
+    session_id: str,
+    body: EmrPatch,
+    container: Container = Depends(get_container),
+    doctor: Doctor = Depends(current_doctor),
+) -> dict:
+    return await AgentService(container).patch_emr(session_id, body, doctor)
+
+
+@router.patch("/sessions/{session_id}/emr")
+async def patch_emr(
+    session_id: str,
+    body: EmrPatch,
+    container: Container = Depends(get_container),
+    doctor: Doctor = Depends(current_doctor),
+) -> dict:
+    return await AgentService(container).patch_emr(session_id, body, doctor)
 
 
 @router.post("/sessions/{session_id}/modality")

@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 import uuid
+from datetime import datetime, timezone
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,7 @@ from tcm_inference.steps import redflag as redflag_step
 from tcm_inference.steps.base import Deps
 
 from . import events
+from .emr import EmrDocument
 from .graph import MAX_TOOL_ROUNDS, build_graph
 from .state import (
     EDITABLE_STAGES,
@@ -166,6 +168,29 @@ class Session:
             )
         state = redflag_step.run(state, self._deps)
         self._commit(state)
+        return self.snapshot()
+
+    async def apply_emr(self, document: EmrDocument):
+        """医生改病历并落库，返回新快照。
+
+        守卫只有两条：不忙、已有病历。**不查阶段可编辑、不查冻结**——这是冻结
+        规则唯一的例外：会话结束后不能再跑 Agent，但医生签字前改病历必须允许。
+        改动这里前请先读 spec（2026-11-24-frontend-migration-design.md §5.2）。
+        """
+        if self._lock.locked():
+            raise SessionWriteRejected("session_busy", "本会话还有一轮未结束")
+        current = self.values().get("emr")
+        if current is None:
+            raise SessionWriteRejected("emr_not_generated", "本次会话还没有病历")
+
+        edited = document.model_copy(update={
+            "generated_at": current.generated_at,
+            "edited_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "version": current.version,
+            "sources": document.sources or current.sources,
+        })
+        version = int(self.values().get("version") or 0) + 1
+        self._graph().update_state(self.config, {"emr": edited, "version": version})
         return self.snapshot()
 
     async def apply_modality(self, evidences, raw_payload_ref: str):

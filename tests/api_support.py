@@ -45,10 +45,12 @@ async def sign_in(client, username: str = "doctor_li") -> dict:
     return auth_headers(response.json()["access_token"])
 
 
-async def new_session(client, headers: dict, title: str = "") -> str:
-    response = await client.post(
-        "/api/v1/sessions", json={"title": title}, headers=headers
-    )
+async def new_session(client, headers: dict, title: str = "",
+                      patient_id: str | None = None) -> str:
+    payload: dict = {"title": title}
+    if patient_id is not None:
+        payload["patient_id"] = patient_id
+    response = await client.post("/api/v1/sessions", json=payload, headers=headers)
     return response.json()["session_id"]
 
 

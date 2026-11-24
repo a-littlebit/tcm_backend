@@ -11,7 +11,14 @@ from __future__ import annotations
 
 from typing import Any
 
+# 随机取一个「有解释力」的起点：优先证型（23 个，邻域就是判据/方/药），
+# 没有证型时才退回任意 TCM_ 节点——两万多方剂的随机起点只会看到药簇。
 SEED_QUERY = """
+MATCH (n:TCM_Syndrome)
+RETURN n ORDER BY rand() LIMIT 1
+"""
+
+SEED_FALLBACK_QUERY = """
 MATCH (n)
 WHERE any(l IN labels(n) WHERE l STARTS WITH 'TCM_')
 RETURN n ORDER BY rand() LIMIT 1
@@ -36,24 +43,33 @@ class SubgraphExplorer:
     def __init__(self, driver: Any) -> None:
         self._driver = driver
 
+    def _run(self, query: str, **params: Any) -> list[Any]:
+        """每条语句独立 session。
+
+        本机 Neo4j 4.2.1 + driver 6.x 在同一 session 连续跑自动提交事务会触发
+        ``InvalidBookmark``；独立 session 可规避（etl/import_graph.py 同一处理）。
+        """
+        with self._driver.session() as db:
+            # 不能用 .data()：它会把节点降级成 dict，丢掉 labels/关系端点
+            return list(db.run(query, **params))
+
     def subgraph(
         self, seeds: list[str], depth: int = 2, limit: int = 80
     ) -> tuple[list[dict], list[dict]]:
-        with self._driver.session() as db:
-            seed_ids = list(seeds)
-            if not seed_ids:
-                record = db.run(SEED_QUERY).single()
-                if record is None:
-                    return [], []
-                seed_ids = self._identifiers(record["n"])
-
-            query = SUBGRAPH_QUERY.format(depth=int(depth))
-            record = db.run(query, ids=seed_ids, limit=int(limit)).single()
-            if record is None:
+        seed_ids = list(seeds)
+        if not seed_ids:
+            rows = self._run(SEED_QUERY) or self._run(SEED_FALLBACK_QUERY)
+            if not rows:
                 return [], []
+            seed_ids = self._identifiers(rows[0]["n"])
 
-            nodes = [self._node(node) for node in record["nodes"]]
-            edges = [self._edge(rel) for rel in record["rels"]]
+        query = SUBGRAPH_QUERY.format(depth=int(depth))
+        rows = self._run(query, ids=seed_ids, limit=int(limit))
+        if not rows:
+            return [], []
+
+        nodes = [self._node(node) for node in rows[0]["nodes"]]
+        edges = [self._edge(rel) for rel in rows[0]["rels"]]
         return _dedupe(nodes), _dedupe(edges)
 
     @staticmethod
@@ -67,7 +83,7 @@ class SubgraphExplorer:
 
     @staticmethod
     def _node_key(node: Any) -> str:
-        labels = list(node.labels)
+        labels = list(getattr(node, "labels", ()))
         ident = (
             node.get("syndrome_id") or node.get("atom_id")
             or node.get("formula_id") or node.get("source_id")
@@ -77,7 +93,7 @@ class SubgraphExplorer:
 
     @classmethod
     def _node(cls, node: Any) -> dict:
-        labels = list(node.labels)
+        labels = list(getattr(node, "labels", ()))
         name = (
             node.get("name") or node.get("title") or node.get("key")
             or node.get("syndrome_id") or node.get("atom_id")

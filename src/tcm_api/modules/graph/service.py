@@ -20,7 +20,10 @@ class GraphService:
             raise ApiError(503, "graph_unavailable", "当前部署没有图谱能力")
 
         seeds = self._seeds(doctor, session_id) if session_id else []
-        nodes, edges = explorer.subgraph(seeds, depth, limit)
+        try:
+            nodes, edges = explorer.subgraph(seeds, depth, limit)
+        except Exception as exc:  # Neo4j 连接/语句失败都按「图谱不可用」处理
+            raise ApiError(503, "graph_unavailable", f"图谱查询失败：{exc}") from exc
         return decorate(nodes, edges)
 
     def _seeds(self, doctor: Doctor, session_id: str) -> list[str]:

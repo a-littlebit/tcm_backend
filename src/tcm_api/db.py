@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import sqlite3
 import threading
 import uuid
@@ -272,6 +273,201 @@ class AppDB:
                 (owner_id,),
             ).fetchall()
         return {str(pid): str(ts) for pid, ts in rows}
+
+    # ---- 量表 ----
+
+    _SCALE_COLUMNS = (
+        "id, owner_id, patient_id, session_id, scale_id, scale_version, "
+        "answers, scores, filled_at, created_at"
+    )
+
+    def upsert_scale(
+        self, *, owner_id: str, patient_id: str, session_id: str,
+        scale_id: str, scale_version: str, answers: str, scores: str,
+        filled_at: str,
+    ) -> dict:
+        """一次就诊最多一份：先查后写。覆盖时保留首次 created_at。"""
+        now = _now()
+        with self._lock, self._conn:
+            row = self._conn.execute(
+                "SELECT id FROM scale_attempt WHERE session_id = ? AND scale_id = ?",
+                (session_id, scale_id),
+            ).fetchone()
+            if row is None:
+                attempt_id = uuid.uuid4().hex
+                self._conn.execute(
+                    "INSERT INTO scale_attempt"
+                    "(id, owner_id, patient_id, session_id, scale_id, "
+                    " scale_version, answers, scores, filled_at, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (attempt_id, owner_id, patient_id, session_id, scale_id,
+                     scale_version, answers, scores, filled_at, now),
+                )
+            else:
+                attempt_id = row[0]
+                self._conn.execute(
+                    "UPDATE scale_attempt SET patient_id = ?, scale_version = ?, "
+                    "answers = ?, scores = ?, filled_at = ? WHERE id = ?",
+                    (patient_id, scale_version, answers, scores, filled_at,
+                     attempt_id),
+                )
+        return self.get_scale(attempt_id)
+
+    def get_scale(self, attempt_id: str) -> dict | None:
+        with self._lock:
+            row = self._conn.execute(
+                f"SELECT {self._SCALE_COLUMNS} FROM scale_attempt WHERE id = ?",
+                (attempt_id,),
+            ).fetchone()
+        return _row_to_dict(row, self._SCALE_COLUMNS)
+
+    def get_scale_by_session(self, session_id: str) -> dict | None:
+        with self._lock:
+            row = self._conn.execute(
+                f"SELECT {self._SCALE_COLUMNS} FROM scale_attempt "
+                "WHERE session_id = ? ORDER BY filled_at DESC LIMIT 1",
+                (session_id,),
+            ).fetchone()
+        return _row_to_dict(row, self._SCALE_COLUMNS)
+
+    def list_scales_by_patient(self, patient_id: str) -> list[dict]:
+        """按作答时间正序返回，供时间轴按 session_id 取值。"""
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT {self._SCALE_COLUMNS} FROM scale_attempt "
+                "WHERE patient_id = ? ORDER BY filled_at ASC",
+                (patient_id,),
+            ).fetchall()
+        return [_row_to_dict(r, self._SCALE_COLUMNS) for r in rows]
+
+    def latest_scale_totals(self, owner_id: str) -> dict[str, int]:
+        """患者 → 最近一份量表总分，供患者列表。"""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT patient_id, scores FROM scale_attempt "
+                "WHERE owner_id = ? ORDER BY filled_at ASC",
+                (owner_id,),
+            ).fetchall()
+        result: dict[str, int] = {}
+        for patient_id, scores in rows:
+            try:
+                total = json.loads(scores).get("total")
+            except (TypeError, ValueError):
+                continue
+            if isinstance(total, int):
+                result[str(patient_id)] = total
+        return result
+
+    # ---- 体质自检 ----
+
+    _CONSTITUTION_COLUMNS = (
+        "id, owner_id, patient_id, answers, total_score, conclusion, "
+        "subtype, advice_key, assessed_at, created_at"
+    )
+
+    def create_constitution(
+        self, *, owner_id: str, patient_id: str, answers: str,
+        total_score: int, conclusion: str, subtype: str, advice_key: str,
+        assessed_at: str,
+    ) -> dict:
+        record_id = uuid.uuid4().hex
+        now = _now()
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO constitution_assessment"
+                "(id, owner_id, patient_id, answers, total_score, conclusion, "
+                " subtype, advice_key, assessed_at, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (record_id, owner_id, patient_id, answers, total_score,
+                 conclusion, subtype, advice_key, assessed_at, now),
+            )
+        return self.get_constitution(record_id)
+
+    def get_constitution(self, record_id: str) -> dict | None:
+        with self._lock:
+            row = self._conn.execute(
+                f"SELECT {self._CONSTITUTION_COLUMNS} "
+                "FROM constitution_assessment WHERE id = ?",
+                (record_id,),
+            ).fetchone()
+        return _row_to_dict(row, self._CONSTITUTION_COLUMNS)
+
+    def list_constitutions(self, patient_id: str) -> list[dict]:
+        """倒序：最近一次在最前。"""
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT {self._CONSTITUTION_COLUMNS} "
+                "FROM constitution_assessment WHERE patient_id = ? "
+                "ORDER BY assessed_at DESC, id DESC",
+                (patient_id,),
+            ).fetchall()
+        return [_row_to_dict(r, self._CONSTITUTION_COLUMNS) for r in rows]
+
+    # ---- 脉象记录 ----
+
+    _PULSE_COLUMNS = (
+        "id, owner_id, patient_id, session_id, payload_id, heartrate, summary, "
+        "atom_ids, unmapped, hand_left, hand_right, taken_at, created_at"
+    )
+
+    def create_pulse_record(
+        self, *, owner_id: str, patient_id: str, session_id: str,
+        payload_id: str, heartrate: int | None, summary: str, atom_ids: str,
+        unmapped: str, hand_left: str, hand_right: str, taken_at: str,
+    ) -> dict:
+        record_id = uuid.uuid4().hex
+        now = _now()
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO pulse_record"
+                "(id, owner_id, patient_id, session_id, payload_id, heartrate, "
+                " summary, atom_ids, unmapped, hand_left, hand_right, "
+                " taken_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (record_id, owner_id, patient_id, session_id, payload_id,
+                 heartrate, summary, atom_ids, unmapped, hand_left, hand_right,
+                 taken_at, now),
+            )
+        return self.get_pulse_record(record_id)
+
+    def get_pulse_record(self, record_id: str) -> dict | None:
+        with self._lock:
+            row = self._conn.execute(
+                f"SELECT {self._PULSE_COLUMNS} FROM pulse_record WHERE id = ?",
+                (record_id,),
+            ).fetchone()
+        return _row_to_dict(row, self._PULSE_COLUMNS)
+
+    def list_pulse_records(
+        self, patient_id: str, *, start: str | None = None,
+        end: str | None = None, limit: int = 50,
+    ) -> list[dict]:
+        sql = f"SELECT {self._PULSE_COLUMNS} FROM pulse_record WHERE patient_id = ?"
+        params: list = [patient_id]
+        if start:
+            sql += " AND taken_at >= ?"
+            params.append(start)
+        if end:
+            sql += " AND taken_at <= ?"
+            params.append(end)
+        sql += " ORDER BY taken_at DESC, id DESC LIMIT ?"
+        params.append(limit)
+        with self._lock:
+            rows = self._conn.execute(sql, tuple(params)).fetchall()
+        return [_row_to_dict(r, self._PULSE_COLUMNS) for r in rows]
+
+    def pulse_by_session(self, patient_id: str) -> dict[str, dict]:
+        """患者 → `{session_id: 最近一条脉象}`，时间轴批量取值用。"""
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT {self._PULSE_COLUMNS} FROM pulse_record "
+                "WHERE patient_id = ? ORDER BY taken_at ASC",
+                (patient_id,),
+            ).fetchall()
+        result: dict[str, dict] = {}
+        for row in rows:
+            record = _row_to_dict(row, self._PULSE_COLUMNS)
+            result[record["session_id"]] = record
+        return result
 
     def close(self) -> None:
         with self._lock:

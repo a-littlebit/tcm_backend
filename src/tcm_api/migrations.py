@@ -58,10 +58,61 @@ CREATE INDEX IF NOT EXISTS idx_patient_owner
 ALTER TABLE session ADD COLUMN patient_id TEXT;
 """
 
+SCHEMA_V4 = """
+CREATE TABLE IF NOT EXISTS scale_attempt (
+    id            TEXT PRIMARY KEY,
+    owner_id      TEXT NOT NULL,
+    patient_id    TEXT NOT NULL,
+    session_id    TEXT NOT NULL,
+    scale_id      TEXT NOT NULL,
+    scale_version TEXT NOT NULL,
+    answers       TEXT NOT NULL,
+    scores        TEXT NOT NULL,
+    filled_at     TEXT NOT NULL,
+    created_at    TEXT NOT NULL,
+    UNIQUE (session_id, scale_id)
+);
+CREATE INDEX IF NOT EXISTS idx_scale_patient
+    ON scale_attempt(patient_id, filled_at DESC);
+
+CREATE TABLE IF NOT EXISTS constitution_assessment (
+    id          TEXT PRIMARY KEY,
+    owner_id    TEXT NOT NULL,
+    patient_id  TEXT NOT NULL,
+    answers     TEXT NOT NULL,
+    total_score INTEGER NOT NULL,
+    conclusion  TEXT NOT NULL,
+    subtype     TEXT NOT NULL DEFAULT '',
+    advice_key  TEXT NOT NULL,
+    assessed_at TEXT NOT NULL,
+    created_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_constitution_patient
+    ON constitution_assessment(patient_id, assessed_at DESC);
+
+CREATE TABLE IF NOT EXISTS pulse_record (
+    id         TEXT PRIMARY KEY,
+    owner_id   TEXT NOT NULL,
+    patient_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    payload_id TEXT NOT NULL,
+    heartrate  INTEGER,
+    summary    TEXT NOT NULL DEFAULT '',
+    atom_ids   TEXT NOT NULL,
+    unmapped   TEXT NOT NULL DEFAULT '[]',
+    hand_left  TEXT NOT NULL DEFAULT '{}',
+    hand_right TEXT NOT NULL DEFAULT '{}',
+    taken_at   TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_pulse_patient
+    ON pulse_record(patient_id, taken_at DESC);
+CREATE INDEX IF NOT EXISTS idx_pulse_session
+    ON pulse_record(session_id);
+"""
+
 MIGRATIONS: list[tuple[int, str]] = [
-    (1, SCHEMA_V1),
-    (2, SCHEMA_V2),
-    (3, SCHEMA_V3),
+    (1, SCHEMA_V1), (2, SCHEMA_V2), (3, SCHEMA_V3), (4, SCHEMA_V4),
 ]
 LATEST = MIGRATIONS[-1][0]
 

@@ -8,7 +8,7 @@ from tcm_agent.events import done
 from ...container import Container
 from ...deps import Doctor, current_doctor, get_container
 from ...errors import ApiError
-from .schemas import MessageRequest
+from .schemas import EvidencePatch, MessageRequest
 from .service import AgentService
 
 router = APIRouter(prefix="/api/v1", tags=["agent"])
@@ -77,3 +77,13 @@ async def get_stream(
             yield event.to_sse()
 
     return _stream_response(frames())
+
+
+@router.patch("/sessions/{session_id}/evidence")
+async def patch_evidence(
+    session_id: str,
+    body: EvidencePatch,
+    container: Container = Depends(get_container),
+    doctor: Doctor = Depends(current_doctor),
+) -> dict:
+    return await AgentService(container).patch_evidence(session_id, body)

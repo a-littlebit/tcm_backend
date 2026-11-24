@@ -9,10 +9,12 @@ from __future__ import annotations
 import re
 
 from tcm_agent.session import Session, SessionWriteRejected
+from tcm_inference.domain.evidence import Evidence
 
 from ...container import Container
 from ...errors import ApiError
 from .runs import Run
+from .schemas import EvidencePatch
 
 SESSION_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
@@ -79,3 +81,36 @@ class AgentService:
     def current_run(self, session_id: str) -> Run | None:
         self.session(session_id)  # 只做 id 校验
         return self._container.hub.current(session_id)
+
+    # ---- 医生改证据 ----
+
+    async def patch_evidence(self, session_id: str, body: EvidencePatch) -> dict:
+        if not body.add and not body.remove:
+            raise ApiError(422, "empty_change", "add 与 remove 不能同时为空")
+        session = self.session(session_id)
+
+        known = self._container.deps.repo.atoms()
+        for item in body.add:
+            if item.atom_id not in known:
+                raise ApiError(
+                    422, "unknown_atom", f"知识库没有这个症状原子：{item.atom_id}"
+                )
+        if self._container.hub.active(session_id) is not None:
+            raise ApiError(409, "session_busy", "本会话还有一轮未结束")
+
+        evidences = [
+            Evidence(
+                atom_id=item.atom_id,
+                source="doctor",
+                confidence=item.confidence,
+                raw=item.raw,
+            )
+            for item in body.add
+        ]
+        try:
+            await session.apply_evidence(
+                add=evidences, remove=[item.atom_id for item in body.remove]
+            )
+        except SessionWriteRejected as exc:
+            raise self._translate(exc) from exc
+        return self.snapshot(session_id)

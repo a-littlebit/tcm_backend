@@ -15,6 +15,12 @@ class ApiSettings(BaseSettings):
     max_text_chars: int = 2000
     max_buffer_events: int = 2000
 
+    # 前端构建产物目录；None 表示不托管（开发用 vite dev，演示用单端口）
+    web_dir: Path | None = None
+
+    # 前端构建产物目录；None 表示不托管（开发用 vite dev，演示用单端口）
+    web_dir: Path | None = None
+
     # 认证
     jwt_secret: str = ""
     jwt_ttl_hours: int = 12
@@ -27,6 +33,20 @@ class ApiSettings(BaseSettings):
     @property
     def app_db(self) -> Path:
         return self.data_dir / "app.db"
+
+    @property
+    def web_index(self) -> Path | None:
+        if self.web_dir is None:
+            return None
+        index = Path(self.web_dir) / "index.html"
+        return index if index.exists() else None
+
+    @property
+    def web_index(self) -> Path | None:
+        if self.web_dir is None:
+            return None
+        index = Path(self.web_dir) / "index.html"
+        return index if index.exists() else None
 
     def ensure_dirs(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)

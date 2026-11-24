@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from pathlib import Path
+from pathlib import Path
 
 from fastapi import FastAPI
 
@@ -73,4 +75,21 @@ def create_app(
 
     for router in _routers():
         app.include_router(router)
+
+    index = resolved.web_index
+    if index is not None:
+        from fastapi.responses import FileResponse
+        from fastapi.staticfiles import StaticFiles
+
+        assets = Path(resolved.web_dir) / "assets"
+        if assets.is_dir():
+            app.mount("/assets", StaticFiles(directory=str(assets)), name="assets")
+
+        @app.get("/{full_path:path}", include_in_schema=False)
+        def spa(full_path: str):
+            candidate = Path(resolved.web_dir) / full_path
+            if full_path and candidate.is_file():
+                return FileResponse(candidate)
+            return FileResponse(index)
+
     return app

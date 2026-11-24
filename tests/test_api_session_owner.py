@@ -109,7 +109,7 @@ async def test_list_item_fields(context) -> None:
     item = body["sessions"][0]
     assert set(item) == {
         "session_id", "title", "created_at", "updated_at",
-        "stage", "evidence_count", "last_message",
+        "stage", "evidence_count", "last_message", "patient", "has_emr",
     }
     assert item["stage"] == "created"
     assert item["evidence_count"] == 0

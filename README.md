@@ -47,6 +47,10 @@ curl -s localhost:8000/healthz
 单 worker 是硬要求（进行中的轮次是进程内内存）。接口清单、SSE 帧格式与错误码见
 `docs/api.md`。
 
+首次使用需设置 `TCM_API_JWT_SECRET`（未配置会启动失败），然后注册医生账号并登录
+拿 token；登录后所有接口都要带 `Authorization: Bearer <token>`，会话必须先
+`POST /sessions` 创建，访问别人的会话返回 404。
+
 ## Quickstart
 
 ```bash

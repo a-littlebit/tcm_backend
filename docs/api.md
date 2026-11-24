@@ -1,7 +1,9 @@
-# HTTP 接口（Agent 模块）
+# HTTP 接口（用户与 Agent 模块）
 
 面向医生端的 HTTP 层，与 `tcm_agent` 同进程。设计文档：
-`D:/workspace/src/tcm/docs/superpowers/specs/2026-11-24-agent-api-design.md`。
+
+- `D:/workspace/src/tcm/docs/superpowers/specs/2026-11-24-agent-api-design.md`（Agent 接口）
+- `D:/workspace/src/tcm/docs/superpowers/specs/2026-11-24-user-module-design.md`（登录与会话归属）
 
 ## 启动
 
@@ -12,15 +14,20 @@ export TCM_LLM_MODEL=kimi-k3.1-pro
 export TCM_LLM_BASE_URL=https://maas.qianwenaiapi.com/compatible-mode/v1
 export DASHSCOPE_API_KEY=...         # Agent 工具调用必需
 export TCM_API_DATA_DIR=./var        # sessions.db + app.db
+export TCM_API_JWT_SECRET=$(python -c "import secrets;print(secrets.token_urlsafe(48))")
 
 uv sync --extra dev
 uvicorn tcm_api.app:create_app --factory --host 0.0.0.0 --port 8000 --workers 1
 ```
 
-**必须 `--workers 1`**：进行中的轮次（`RunHub`）是进程内内存，多 worker 会让
-`GET /stream` 落到另一个进程、看不到当前轮。需要多实例时先改 RunHub，不在本轮范围。
+两个硬要求：
 
-健康检查：
+- **必须 `--workers 1`**：进行中的轮次（`RunHub`）是进程内内存，多 worker 会让
+  `GET /stream` 落到另一个进程、看不到当前轮。
+- **必须设 `TCM_API_JWT_SECRET`**（≥16 字符）：未设置服务**启动即失败**，不用随机密钥兜底
+  ——否则每次重启所有 token 静默失效，排查会很迷惑。
+
+健康检查（无需登录）：
 
 ```bash
 curl -s localhost:8000/healthz
@@ -29,20 +36,75 @@ curl -s localhost:8000/healthz
 
 `llm=false` 时 `/messages` 返回 `503 llm_unavailable`，其余接口照常可用。
 
+## 登录
+
+```bash
+# 注册
+curl -X POST localhost:8000/api/v1/auth/register \
+  -H 'content-type: application/json' \
+  -d '{"username":"doctor_li","password":"pass12345","display_name":"李医生"}'
+
+# 登录，拿 token
+TOKEN=$(curl -s -X POST localhost:8000/api/v1/auth/login \
+  -H 'content-type: application/json' \
+  -d '{"username":"doctor_li","password":"pass12345"}' | jq -r .access_token)
+
+# 当前用户
+curl -H "Authorization: Bearer $TOKEN" localhost:8000/api/v1/auth/me
+```
+
+- 用户名 `^[A-Za-z0-9_]{3,32}$`，密码至少 8 位。
+- 注册**不返回 token**：注册完要显式登录。
+- token 有效期 12 小时（`TCM_API_JWT_TTL_HOURS`），**没有登出接口**，过期即失效。
+- 登录失败一律 `401 invalid_credentials`，不区分「用户不存在」与「密码错」。
+
+### 改资料与密码
+
+```bash
+curl -X PATCH localhost:8000/api/v1/me \
+  -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d '{"display_name":"李大夫"}'
+
+curl -X POST localhost:8000/api/v1/me/password \
+  -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d '{"old_password":"pass12345","new_password":"newpass12345"}'
+```
+
+只允许改显示名（用户名改了会与已有日志断链）。**改密码不影响已签发 token**：没有黑名单，
+最长 12 小时后自然失效。
+
 ## 会话
 
-没有"建会话"接口：`session_id` 由客户端给（UUID，或 `demo-001` 这类固定值），
-首次访问即懒创建一个空会话。`session_id` 只能由字母、数字、下划线、短横线组成，
-长度 1–64。
+会话必须先创建，`session_id` 由服务端生成：
 
-建议测试用固定 id：`demo-001`、`demo-002`、`smoke-001`。同一个 id 反复跑会续用同一份
-状态（阶段可能已经 `formulated`/`completed`），要重来就换一个 id。
+```bash
+SID=$(curl -s -X POST localhost:8000/api/v1/sessions \
+  -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d '{"title":"周五门诊 1 号"}' | jq -r .session_id)
+
+# 列表（只含自己的，按活跃时间倒序）
+curl -H "Authorization: Bearer $TOKEN" 'localhost:8000/api/v1/sessions?limit=20'
+```
+
+```json
+{
+  "sessions": [
+    {"session_id":"...","title":"周五门诊 1 号","created_at":"...","updated_at":"...",
+     "stage":"awaiting_followup","evidence_count":3,"last_message":"还口苦，吃不下"}
+  ],
+  "total": 1
+}
+```
+
+- 访问**别人的会话返回 404**（不是 403）：对外表现是「这个会话不存在」，避免被枚举。
+- `limit` 默认 20、上限 50；`total` 是自己会话总数，与 `limit` 无关。
+- `stage` / `evidence_count` / `last_message` 来自会话状态，只对当前页读取。
 
 ## 1. 发一句话，收事件流
 
 ```bash
-curl -N -X POST localhost:8000/api/v1/sessions/demo-001/messages \
-  -H 'content-type: application/json' \
+curl -N -X POST localhost:8000/api/v1/sessions/$SID/messages \
+  -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
   -d '{"text":"胃脘痞满，遇冷加重，口干口苦，大便稀"}'
 ```
 
@@ -76,7 +138,8 @@ data: {"message_id": "..."}
 ## 2. 刷新后重新挂上进行中的轮
 
 ```bash
-curl -N "localhost:8000/api/v1/sessions/demo-001/stream?from=begin"
+curl -N "localhost:8000/api/v1/sessions/$SID/stream?from=begin" \
+  -H "Authorization: Bearer $TOKEN"
 ```
 
 | `from` | 行为 |
@@ -89,12 +152,12 @@ curl -N "localhost:8000/api/v1/sessions/demo-001/stream?from=begin"
 ## 3. 拉快照（面板唯一数据源）
 
 ```bash
-curl -s localhost:8000/api/v1/sessions/demo-001 | jq
+curl -s -H "Authorization: Bearer $TOKEN" localhost:8000/api/v1/sessions/$SID | jq
 ```
 
 ```json
 {
-  "session_id": "demo-001", "stage": "awaiting_followup", "version": 3,
+  "session_id": "...", "stage": "awaiting_followup", "version": 3,
   "busy": false, "run": null, "frozen": false, "active_run": null,
   "messages": [], "evidence": [], "other_mentions": [],
   "diagnosis": {}, "followup": {}, "formulas": {}, "ancient": []
@@ -107,8 +170,8 @@ curl -s localhost:8000/api/v1/sessions/demo-001 | jq
 ## 4. 医生增删证据
 
 ```bash
-curl -X PATCH localhost:8000/api/v1/sessions/demo-001/evidence \
-  -H 'content-type: application/json' \
+curl -X PATCH localhost:8000/api/v1/sessions/$SID/evidence \
+  -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
   -d '{"add":[{"atom_id":"L1-S001","raw":"胃里堵得慌"}],
        "remove":[{"atom_id":"L1-S002","reason":"患者否认"}]}'
 ```
@@ -125,8 +188,8 @@ curl -X PATCH localhost:8000/api/v1/sessions/demo-001/evidence \
 舌象（`tongue_atoms.v1` 契约）：
 
 ```bash
-curl -X POST localhost:8000/api/v1/sessions/demo-001/modality \
-  -H 'content-type: application/json' \
+curl -X POST localhost:8000/api/v1/sessions/$SID/modality \
+  -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
   -d '{"kind":"tongue","payload":{
         "schema_version":"tongue_atoms.v1",
         "atoms":[{"atom_id":"L1-T001","name":"舌淡","confidence":0.92}],
@@ -139,8 +202,8 @@ curl -X POST localhost:8000/api/v1/sessions/demo-001/modality \
 脉象（没有独立契约，直接给原子）：
 
 ```bash
-curl -X POST localhost:8000/api/v1/sessions/demo-001/modality \
-  -H 'content-type: application/json' \
+curl -X POST localhost:8000/api/v1/sessions/$SID/modality \
+  -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
   -d '{"kind":"pulse","payload":{"atoms":[{"atom_id":"L1-P001","confidence":0.88}]}}'
 ```
 
@@ -151,11 +214,11 @@ curl -X POST localhost:8000/api/v1/sessions/demo-001/modality \
 ## 6. 症状目录
 
 ```bash
-curl -s localhost:8000/api/v1/catalog/symptoms
-# {"atoms":[{"atom_id":"L1-S001","name":"胃脘痞满"}, ...]}
+curl -s -H "Authorization: Bearer $TOKEN" localhost:8000/api/v1/catalog/symptoms
+# {"atoms":[{"atom_id":"L1-S001","name":"胃脘隐痛"}, ...]}
 ```
 
-只返回 `L1-S*`（问诊症状），供面板勾选。临时归属 Agent 模块，将来移到公共知识模块。
+只返回 `L1-S*`（问诊症状），供面板勾选。
 
 ## 错误
 
@@ -167,14 +230,16 @@ curl -s localhost:8000/api/v1/catalog/symptoms
 
 | 状态 | code | 含义 |
 |---|---|---|
+| 400 | `invalid_username` / `weak_password` | 用户名不合法 / 密码太短 |
 | 400 | `empty_text` / `text_too_long` | 消息为空或超长 |
+| 401 | `missing_bearer` / `invalid_token` / `token_expired` | 未带/无效/过期 token |
+| 401 | `invalid_credentials` | 用户名或密码错（含改密码时旧密码错） |
+| 404 | `session_not_found` | 会话不存在**或**不属于自己 |
 | 409 | `session_busy` | 有一轮还没结束 |
-| 409 | `stage_not_editable` | 当前阶段证据已锁定 |
-| 409 | `session_frozen` | 会话已中断/结束 |
+| 409 | `stage_not_editable` / `session_frozen` | 阶段锁定 / 会话冻结 |
+| 409 | `username_taken` / `password_unchanged` | 用户名占用 / 新旧密码相同 |
 | 422 | `invalid_session_id` / `invalid_query` | 路径或查询参数不合法 |
-| 422 | `unknown_atom` | 原子不在知识库 |
-| 422 | `contract_invalid` | 舌象/脉象 payload 不符合契约 |
-| 422 | `empty_change` | 增删都为空 |
+| 422 | `unknown_atom` / `contract_invalid` / `empty_change` | 原子/契约/空变更 |
 | 503 | `llm_unavailable` | 未配置大模型 |
 
 **两条错误路径都要处理**：流开始（200 + 首帧）之前用 HTTP 状态码；流开始之后
@@ -185,7 +250,8 @@ curl -s localhost:8000/api/v1/catalog/symptoms
 ```
 var/
 ├── sessions.db    LangGraph checkpoint（对话与状态）
-└── app.db         raw_payload + app_meta（schema_version）
+└── app.db         user / session / raw_payload / app_meta（schema_version）
 ```
 
 两个库分开：前者归 LangGraph，后者归业务表；备份、迁移各自独立。
+`app.db` 的表结构版本由 `migrations.py` 递增，当前 v2；新模块加表沿用同一入口。

@@ -264,6 +264,19 @@ class AgentService:
         canonical = json.dumps(raw, ensure_ascii=False, sort_keys=True)
         payload_id = self._container.db.save_payload(session_id, kind, canonical)
 
+        # 结构化脉象记录：只有整份报告才算"一次测量"；手动勾原子不写。
+        # upload_modality 里没有现成的 session record 变量，要显式查一次；
+        # 会话没有 patient_id 时不写（pulse_record.patient_id 非空）。
+        if body.report is not None:
+            rec = self._container.db.get_session(session_id)
+            if rec and rec.get("patient_id"):
+                from ...modules.review.service import build_pulse_record
+                build_pulse_record(
+                    self._container, doctor, rec["patient_id"], session_id,
+                    payload_id, body.report,
+                    [ev.atom_id for ev in evidences], unmapped,
+                )
+
         if evidences:
             try:
                 await session.apply_modality(evidences, raw_payload_ref=payload_id)

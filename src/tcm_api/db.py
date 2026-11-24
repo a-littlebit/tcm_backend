@@ -129,6 +129,59 @@ class AppDB:
                 (password_hash, user_id),
             )
 
+    # ---- session ----
+
+    _SESSION_COLUMNS = "id, owner_id, title, created_at, updated_at"
+
+    def create_session(self, owner_id: str, title: str = "") -> dict:
+        session_id = uuid.uuid4().hex
+        now = _now()
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO session(id, owner_id, title, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (session_id, owner_id, title, now, now),
+            )
+        return {
+            "id": session_id,
+            "owner_id": owner_id,
+            "title": title,
+            "created_at": now,
+            "updated_at": now,
+        }
+
+    def get_session(self, session_id: str) -> dict | None:
+        with self._lock:
+            row = self._conn.execute(
+                f"SELECT {self._SESSION_COLUMNS} FROM session WHERE id = ?",
+                (session_id,),
+            ).fetchone()
+        return _row_to_dict(row, self._SESSION_COLUMNS)
+
+    def list_sessions(self, owner_id: str, *, limit: int = 20) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT {self._SESSION_COLUMNS} FROM session "
+                "WHERE owner_id = ? ORDER BY updated_at DESC, id DESC LIMIT ?",
+                (owner_id, limit),
+            ).fetchall()
+        return [_row_to_dict(r, self._SESSION_COLUMNS) for r in rows]
+
+    def count_sessions(self, owner_id: str) -> int:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT count(*) FROM session WHERE owner_id = ?", (owner_id,)
+            ).fetchone()
+        return int(row[0])
+
+    def touch_session(self, session_id: str) -> None:
+        """更新活跃时间：列表排序靠它，不读 checkpoint。"""
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE session SET updated_at = ? WHERE id = ?",
+                (_now(), session_id),
+            )
+
     def close(self) -> None:
         with self._lock:
             self._conn.close()

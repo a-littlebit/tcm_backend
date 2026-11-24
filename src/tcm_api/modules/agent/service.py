@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 
 from tcm_agent.session import Session, SessionWriteRejected
@@ -14,7 +15,7 @@ from tcm_inference.domain.evidence import Evidence
 from ...container import Container
 from ...errors import ApiError
 from .runs import Run
-from .schemas import EvidencePatch
+from .schemas import EvidencePatch, ModalityRequest
 
 SESSION_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
@@ -114,3 +115,55 @@ class AgentService:
         except SessionWriteRejected as exc:
             raise self._translate(exc) from exc
         return self.snapshot(session_id)
+
+    # ---- 舌象 / 脉象 ----
+
+    def _modality_evidence(self, body: ModalityRequest) -> list[Evidence]:
+        from tcm_inference.contracts import ContractError, load_tongue_payload
+
+        if body.kind == "tongue":
+            source = body.source or "tongue_model"
+            try:
+                evidences = load_tongue_payload(body.payload, source=source)
+            except ContractError as exc:
+                raise ApiError(422, "contract_invalid", str(exc)) from exc
+        else:
+            atoms = body.payload.get("atoms")
+            if not isinstance(atoms, list) or not atoms:
+                raise ApiError(422, "contract_invalid", "脉象 payload 需要非空 atoms")
+            evidences = []
+            for item in atoms:
+                atom_id = str(item.get("atom_id") or "")
+                if not re.fullmatch(r"L1-P\d{3}", atom_id):
+                    raise ApiError(
+                        422, "contract_invalid", f"脉象原子 id 非法：{atom_id!r}"
+                    )
+                evidences.append(Evidence(
+                    atom_id=atom_id,
+                    source=body.source or "pulse_device",
+                    confidence=float(item.get("confidence", 1.0)),
+                ))
+
+        if body.corrected_from:
+            evidences = [
+                ev.model_copy(update={"corrected_from": body.corrected_from})
+                for ev in evidences
+            ]
+        return evidences
+
+    async def upload_modality(self, session_id: str, body: ModalityRequest) -> dict:
+        session = self.session(session_id)
+        evidences = self._modality_evidence(body)
+        if self._container.hub.active(session_id) is not None:
+            raise ApiError(409, "session_busy", "本会话还有一轮未结束")
+
+        canonical = json.dumps(body.payload, ensure_ascii=False, sort_keys=True)
+        payload_id = self._container.db.save_payload(session_id, body.kind, canonical)
+        try:
+            await session.apply_modality(evidences, raw_payload_ref=payload_id)
+        except SessionWriteRejected as exc:
+            raise self._translate(exc) from exc
+
+        snapshot = self.snapshot(session_id)
+        snapshot["created_evidence"] = [ev.atom_id for ev in evidences]
+        return snapshot

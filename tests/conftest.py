@@ -27,6 +27,7 @@ ATOMS = {
     "L1-T001": _atom("L1-T001", "舌淡"),
     "L1-T002": _atom("L1-T002", "苔白"),
     "L1-T003": _atom("L1-T003", "脉沉弱"),
+    "L1-P001": _atom("L1-P001", "脉弦"),
 }
 
 TERM_INDEX = {a["name"]: [(aid, 1.0)] for aid, a in ATOMS.items()}

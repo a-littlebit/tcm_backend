@@ -8,7 +8,7 @@ from tcm_agent.events import done
 from ...container import Container
 from ...deps import Doctor, current_doctor, get_container
 from ...errors import ApiError
-from .schemas import EvidencePatch, MessageRequest
+from .schemas import EvidencePatch, MessageRequest, ModalityRequest
 from .service import AgentService
 
 router = APIRouter(prefix="/api/v1", tags=["agent"])
@@ -87,3 +87,13 @@ async def patch_evidence(
     doctor: Doctor = Depends(current_doctor),
 ) -> dict:
     return await AgentService(container).patch_evidence(session_id, body)
+
+
+@router.post("/sessions/{session_id}/modality")
+async def post_modality(
+    session_id: str,
+    body: ModalityRequest,
+    container: Container = Depends(get_container),
+    doctor: Doctor = Depends(current_doctor),
+) -> dict:
+    return await AgentService(container).upload_modality(session_id, body)

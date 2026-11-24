@@ -38,10 +38,20 @@ class PatientService:
             raise ApiError(422, "invalid_query", "limit 必须在 1–50 之间")
         rows = self._container.db.list_patients(doctor.id, query=query, limit=limit)
         counts = self._container.db.session_counts_by_patient(doctor.id)
-        last = self._container.db.last_session_at(doctor.id)
-        rows.sort(key=lambda r: last.get(r["id"], r["updated_at"]), reverse=True)
+        # last_session_at 用 updated_at；患者列表要的是「最近一次就诊」，
+        # 按会话创建时间重取，避免今天补记量表的旧就诊跳到最前。
+        last_visit = self._container.db.first_session_at_by_patient(doctor.id)
+        scale_totals = self._container.db.latest_scale_totals(doctor.id)
+        rows.sort(key=lambda r: last_visit.get(r["id"], r["updated_at"]), reverse=True)
         return {
-            "patients": [self._view(r, counts.get(r["id"], 0)) for r in rows],
+            "patients": [
+                self._view(
+                    r, counts.get(r["id"], 0),
+                    last_visit=last_visit.get(r["id"]),
+                    scale_total=scale_totals.get(r["id"]),
+                )
+                for r in rows
+            ],
             "total": len(rows),
         }
 
@@ -61,7 +71,10 @@ class PatientService:
         return {"patient": self._view(row, counts.get(patient_id, 0))}
 
     @staticmethod
-    def _view(row: dict, visit_count: int) -> dict:
+    def _view(
+        row: dict, visit_count: int,
+        *, last_visit: str | None = None, scale_total: int | None = None,
+    ) -> dict:
         return {
             "id": row["id"],
             "name": row["name"],
@@ -71,6 +84,8 @@ class PatientService:
             "past_history": row["past_history"],
             "allergy": row["allergy"],
             "visit_count": visit_count,
+            "last_visit": last_visit,
+            "last_scale_total": scale_total,
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         }

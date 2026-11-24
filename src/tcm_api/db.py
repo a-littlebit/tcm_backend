@@ -274,6 +274,16 @@ class AppDB:
             ).fetchall()
         return {str(pid): str(ts) for pid, ts in rows}
 
+    def first_session_at_by_patient(self, owner_id: str) -> dict[str, str]:
+        """患者 → 最近一次会话的创建时间（就诊日期）。"""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT patient_id, MAX(created_at) FROM session "
+                "WHERE owner_id = ? AND patient_id IS NOT NULL GROUP BY patient_id",
+                (owner_id,),
+            ).fetchall()
+        return {str(pid): str(ts) for pid, ts in rows}
+
     def list_sessions_by_patient(
         self, patient_id: str, *, limit: int = 200
     ) -> list[dict]:

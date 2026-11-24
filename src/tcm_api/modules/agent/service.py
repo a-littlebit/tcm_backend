@@ -200,15 +200,32 @@ class AgentService:
 
     # ---- 舌象 / 脉象 ----
 
-    def _modality_evidence(self, body: ModalityRequest) -> list[Evidence]:
+    def _modality_evidence(
+        self, body: ModalityRequest
+    ) -> tuple[list[Evidence], list[str]]:
+        """返回（证据, 未识别的脉象名）。脉象报告优先于 payload.atoms。"""
         from tcm_inference.contracts import ContractError, load_tongue_payload
 
+        unmapped: list[str] = []
         if body.kind == "tongue":
             source = body.source or "tongue_model"
             try:
                 evidences = load_tongue_payload(body.payload, source=source)
             except ContractError as exc:
                 raise ApiError(422, "contract_invalid", str(exc)) from exc
+        elif body.report is not None:
+            from tcm_inference.domain.pulse_map import map_labels
+
+            mapped = map_labels(str(body.report.get("summary") or ""))
+            unmapped = mapped.unmapped
+            evidences = [
+                Evidence(
+                    atom_id=atom_id,
+                    source=body.source or "pulse_device",
+                    confidence=1.0,
+                )
+                for atom_id in mapped.atoms
+            ]
         else:
             atoms = body.payload.get("atoms")
             if not isinstance(atoms, list) or not atoms:
@@ -231,26 +248,32 @@ class AgentService:
                 ev.model_copy(update={"corrected_from": body.corrected_from})
                 for ev in evidences
             ]
-        return evidences
+        return evidences, unmapped
 
     async def upload_modality(
         self, session_id: str, body: ModalityRequest, doctor: Doctor
     ) -> dict:
         session = self.session(session_id, doctor)
-        evidences = self._modality_evidence(body)
+        evidences, unmapped = self._modality_evidence(body)
         if self._container.hub.active(session_id) is not None:
             raise ApiError(409, "session_busy", "本会话还有一轮未结束")
 
-        canonical = json.dumps(body.payload, ensure_ascii=False, sort_keys=True)
-        payload_id = self._container.db.save_payload(session_id, body.kind, canonical)
-        try:
-            await session.apply_modality(evidences, raw_payload_ref=payload_id)
-        except SessionWriteRejected as exc:
-            raise self._translate(exc) from exc
+        # 脉象报告整份留档（kind=pulse_report）；「平」脉没有原子也不影响留档
+        raw = body.report if body.report is not None else body.payload
+        kind = "pulse_report" if body.report is not None else body.kind
+        canonical = json.dumps(raw, ensure_ascii=False, sort_keys=True)
+        payload_id = self._container.db.save_payload(session_id, kind, canonical)
+
+        if evidences:
+            try:
+                await session.apply_modality(evidences, raw_payload_ref=payload_id)
+            except SessionWriteRejected as exc:
+                raise self._translate(exc) from exc
 
         self._container.db.touch_session(session_id)
         snapshot = self.snapshot(session_id, doctor)
         snapshot["created_evidence"] = [ev.atom_id for ev in evidences]
+        snapshot["unmapped"] = unmapped
         return snapshot
 
     # ---- 会话集合 ----

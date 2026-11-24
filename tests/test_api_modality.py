@@ -128,3 +128,62 @@ async def test_bad_pulse_atom_rejected(context) -> None:
 
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "contract_invalid"
+
+
+REPORT = {
+    "heartrate": 70, "hand_type": "单手", "summary": "弦",
+    "hand_left": {"summary": "弦", "cun": "弦", "guan": "平", "chi": "软,细"},
+    "hand_right": {"summary": "弦", "cun": "弦", "guan": "平", "chi": "无"},
+    "qi": "气滞", "blood": "血好", "fluids": "津少", "humor": "液少",
+    "url": "http://example.com/report",
+}
+
+
+@pytest.mark.anyio
+async def test_pulse_report_maps_summary_to_atom(context) -> None:
+    _, app = context
+    async with make_client(app) as client:
+        headers = await sign_in(client)
+        session_id = await new_session(client, headers)
+        response = await client.post(
+            f"/api/v1/sessions/{session_id}/modality",
+            json={"kind": "pulse", "report": REPORT}, headers=headers,
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["created_evidence"] == ["L1-P001"]
+    assert body["unmapped"] == []
+
+
+@pytest.mark.anyio
+async def test_normal_pulse_creates_no_evidence(context) -> None:
+    _, app = context
+    async with make_client(app) as client:
+        headers = await sign_in(client)
+        session_id = await new_session(client, headers)
+        response = await client.post(
+            f"/api/v1/sessions/{session_id}/modality",
+            json={"kind": "pulse", "report": {**REPORT, "summary": "平"}},
+            headers=headers,
+        )
+
+    assert response.status_code == 200
+    assert response.json()["created_evidence"] == []
+
+
+@pytest.mark.anyio
+async def test_unknown_pulse_label_is_reported_not_rejected(context) -> None:
+    _, app = context
+    async with make_client(app) as client:
+        headers = await sign_in(client)
+        session_id = await new_session(client, headers)
+        response = await client.post(
+            f"/api/v1/sessions/{session_id}/modality",
+            json={"kind": "pulse", "report": {**REPORT, "summary": "结代"}},
+            headers=headers,
+        )
+
+    body = response.json()
+    assert body["created_evidence"] == []
+    assert body["unmapped"] == ["结代"]

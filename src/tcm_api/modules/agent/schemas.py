@@ -56,6 +56,7 @@ class EmrPatch(BaseModel):
 
 class ModalityRequest(BaseModel):
     kind: Literal["tongue", "pulse"]
-    payload: dict
+    payload: dict = Field(default_factory=dict)
     source: Literal["tongue_model", "pulse_device", "doctor"] | None = None
     corrected_from: str | None = None
+    report: dict | None = None      # 脉象仪整份报告，优先于 payload.atoms

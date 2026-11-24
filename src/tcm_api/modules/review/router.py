@@ -21,3 +21,12 @@ def pulse_records(
     return ReviewService(container).pulse_records(
         patient_id, doctor, start=start, end=end, limit=limit
     )
+
+@router.get("/patients/{patient_id}/timeline")
+def timeline(
+    patient_id: str,
+    limit: int = Query(200),
+    container: Container = Depends(get_container),
+    doctor: Doctor = Depends(current_doctor),
+) -> dict:
+    return ReviewService(container).timeline(patient_id, doctor, limit=limit)

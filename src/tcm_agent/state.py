@@ -12,6 +12,8 @@ from langgraph.graph.message import add_messages
 
 from tcm_inference.domain.state import InferenceState, Stage
 
+from .emr import EmrDocument
+
 
 class AgentState(TypedDict):
     messages: Annotated[list, add_messages]
@@ -19,6 +21,7 @@ class AgentState(TypedDict):
     turn: int
     version: int
     active_run: str | None
+    emr: EmrDocument | None
 
 
 # 每个阶段绑定的工具。模型只看到自己现在能用的那些，因此提示词里不需要
@@ -38,7 +41,7 @@ STAGE_TOOLS: dict[Stage, tuple[str, ...]] = {
         "reopen_diagnosis",
         "recommend_formulas",
     ),
-    Stage.FORMULATED: ("search_ancient", "finish"),
+    Stage.FORMULATED: ("search_ancient", "finish", "generate_emr"),
     Stage.HALTED: (),
     Stage.COMPLETED: (),
 }
@@ -71,4 +74,5 @@ def initial_state(session_id: str, knowledge_version: str = "") -> AgentState:
         "turn": 0,
         "version": 0,
         "active_run": None,
+        "emr": None,
     }

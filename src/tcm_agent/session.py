@@ -41,6 +41,7 @@ from .view import SessionView, from_state
 # 状态里可能出现的自有类型：显式登记，避免 msgpack 反序列化告警，
 # 也避免以后 LangGraph 收紧默认值后 checkpoint 读不回来。
 ALLOWED_MSGPACK_MODULES = [
+    ("tcm_agent.emr", "EmrDocument"),
     ("tcm_inference.domain.state", "InferenceState"),
     ("tcm_inference.domain.state", "Stage"),
     ("tcm_inference.domain.state", "AuditEvent"),

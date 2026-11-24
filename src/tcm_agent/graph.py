@@ -156,7 +156,7 @@ def build_graph(deps, llm, registry: dict[str, ToolSpec] | None = None, checkpoi
             })
 
         result: dict = {"messages": outputs, "active_run": None}
-        for key in ("inference", "version"):
+        for key in ("inference", "version", "emr"):
             if current.get(key) is not state.get(key):
                 result[key] = current[key]
         return result

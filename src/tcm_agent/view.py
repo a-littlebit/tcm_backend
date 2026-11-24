@@ -21,6 +21,7 @@ from tcm_inference.domain.state import Stage
 from tcm_inference.steps.base import FollowupRequest, Result
 from tcm_inference.steps.formulas import sufficiency
 
+from .emr import EmrDocument
 from .state import AgentState, FROZEN_STAGES
 
 
@@ -99,6 +100,7 @@ class SessionView(BaseModel):
     followup: FollowupView = Field(default_factory=FollowupView)
     formulas: FormulaView = Field(default_factory=FormulaView)
     ancient: list[AncientView] = []
+    emr: EmrDocument | None = None
 
 
 # ---- 内部 ----
@@ -285,4 +287,5 @@ def from_state(state: AgentState, deps: Any) -> SessionView:
         followup=_followup(state),
         formulas=_formulas(state),
         ancient=_ancient(state),
+        emr=state.get("emr"),
     )

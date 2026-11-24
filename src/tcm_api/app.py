@@ -17,8 +17,10 @@ from .errors import install_handlers
 
 def _routers() -> list:
     from .modules.agent.router import router as agent_router
+    from .modules.auth.router import router as auth_router
+    from .modules.user.router import router as user_router
 
-    return [agent_router]
+    return [auth_router, user_router, agent_router]
 
 
 def create_app(

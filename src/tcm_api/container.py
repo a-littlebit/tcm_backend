@@ -41,6 +41,8 @@ class Container:
         from tcm_inference.retrieval.ancient import AncientRetriever
         from tcm_inference.retrieval.onnx_embed import OnnxEmbeddings
 
+        settings.require_jwt_secret()  # 未配置就起不来，不用随机密钥兜底
+
         core = Settings()
         repo = Neo4jRepository(core)
         embedder = OnnxEmbeddings(Path(core.artifact_dir) / "bge-small-zh-v1.5")
@@ -70,12 +72,22 @@ class Container:
         llm: Any = None,
         settings: ApiSettings | None = None,
         data_dir: str | Path | None = None,
+        jwt_secret: str = "test-secret-at-least-32-characters-long",
     ) -> "Container":
-        """测试装配：仓储与 LLM 都由调用方给，不碰 Neo4j / 模型。"""
+        """测试装配：仓储与 LLM 都由调用方给，不碰 Neo4j / 模型。
+
+        ``jwt_secret`` 有默认值，测试不必读环境；传空串可验证「未配置即报错」。
+        """
         settings = settings or ApiSettings()
+        updates: dict = {}
         if data_dir is not None:
-            settings = settings.model_copy(update={"data_dir": Path(data_dir)})
+            updates["data_dir"] = Path(data_dir)
+        if jwt_secret:
+            updates["jwt_secret"] = jwt_secret
+        if updates:
+            settings = settings.model_copy(update=updates)
         settings.ensure_dirs()
+        settings.require_jwt_secret()
 
         deps = Deps(repo=repo, embedder=embedder, llm=llm, ancient=ancient)
         db = AppDB(settings.app_db)

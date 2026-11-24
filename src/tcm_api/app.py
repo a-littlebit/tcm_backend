@@ -1,0 +1,66 @@
+"""应用装配：一行挂一个模块路由。
+
+新模块只需要在 ``_routers()`` 里追加一项；容器、错误处理、健康检查都不必改。
+"""
+
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+
+from . import __version__
+from .config import ApiSettings
+from .container import Container
+from .errors import install_handlers
+
+
+def _routers() -> list:
+    from .modules.agent.router import router as agent_router
+
+    return [agent_router]
+
+
+def create_app(
+    settings: ApiSettings | None = None, container: Container | None = None
+) -> FastAPI:
+    """``container`` 为空时在 lifespan 里按环境变量装配（生产路径）；
+    测试直接传入现成容器，不触发 Neo4j / 模型加载。"""
+    resolved = settings or ApiSettings()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        if app.state.container is None:
+            app.state.container = Container.build(resolved)
+        try:
+            yield
+        finally:
+            current = app.state.container
+            if current is not None:
+                current.close()
+                app.state.container = None
+
+    app = FastAPI(
+        title="中医脾胃专病辅助诊疗 API",
+        version=__version__,
+        lifespan=lifespan,
+    )
+    app.state.settings = resolved
+    app.state.container = container
+    install_handlers(app)
+
+    @app.get("/healthz", tags=["ops"])
+    def healthz() -> dict:
+        current = app.state.container
+        repo = getattr(getattr(current, "deps", None), "repo", None)
+        bundle = repo.bundle_version() if hasattr(repo, "bundle_version") else None
+        return {
+            "status": "ok",
+            "version": __version__,
+            "bundle_version": bundle,
+            "llm": bool(getattr(current, "llm", None)),
+        }
+
+    for router in _routers():
+        app.include_router(router)
+    return app

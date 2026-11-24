@@ -310,6 +310,98 @@ curl -s -H "Authorization: Bearer $TOKEN" localhost:8000/api/v1/graph/subgraph
 返回 vis.js 格式的 `{nodes, edges}`；`depth` 取 1–3、`limit` 取 10–200，越界 422。
 未接 Neo4j 的部署返回 503 `graph_unavailable`。
 
+## 10. 疗效量表（44 题）
+
+```bash
+# 量表定义（题目/选项/因子分组），前端渲染用
+curl -s -H "Authorization: Bearer $TOKEN" localhost:8000/api/v1/scales/effectiveness
+
+# 提交作答：只发 answers，分数一律后端重算
+curl -X POST localhost:8000/api/v1/sessions/$SID/scale \
+  -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d '{"answers":{"1":1,"2":0,...,"44":2}}'
+# {"scale":{"scores":{"total":67,"domains":{...},"factors":{...}}, ...}}
+
+# 读取该就诊的量表（未提交则 null）
+curl -s -H "Authorization: Bearer $TOKEN" localhost:8000/api/v1/sessions/$SID/scale
+```
+
+- `answers` 必须覆盖 1–44、值 0–3；缺题在 422 的 `detail.missing` 里列出题号。
+- 一次就诊最多一份，重复提交覆盖答案与分数、保留首次 `created_at`。
+- **冻结会话也能提交**（`completed` 后补记量表），这是冻结规则第二个例外；
+  量表只写 `app.db`，不经过会话状态机。
+- 无 `patient_id` 的会话 → 422 `patient_required`。
+
+## 11. 脾胃体质自检
+
+```bash
+# 累计答案整份提交；响应给下一题或直接给结论
+curl -X POST localhost:8000/api/v1/patients/$PID/constitution/answer \
+  -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d '{"answers":{"organic":"no","A":"no","C":"yes","F":"yes",
+        "acc:sweat":"yes","acc:sleep":"yes","sleep":"yes","mood":"yes"}}'
+# {"done":true,"result":{"total_score":6,"conclusion":"中度失调",
+#                        "subtype":"脾胃虚寒","advice_key":"moderate_spleen_cold"}}
+
+# 历次结果（倒序）
+curl -s -H "Authorization: Bearer $TOKEN" localhost:8000/api/v1/patients/$PID/constitution
+```
+
+- **单端点、无状态**：客户端每答一题把整份 `answers` 发上来，后端从答案推导走到哪一步；
+  没有 `start` 端点，`path` 也由后端推导，客户端无法构造不存在的路径。
+- `organic` 答 `yes` 直接出「疑似器质性疾病」结论，不再问核心题。
+- 中途不落库，只有走完全程的那次请求写一行。
+- 总分可达 1–6：`≤2` 正常、`≤5` 轻度、`6` 中度；「重度」与「湿热蕴脾」
+  实测不可达，分支与文案保留（阈值属于量表定义，改动要单独评审）。
+
+## 12. 时间轴与脉象历史
+
+```bash
+# 回溯主接口：就诊节点 + 三段趋势 + 体质摘要（一次请求）
+curl -s -H "Authorization: Bearer $TOKEN" \
+  "localhost:8000/api/v1/patients/$PID/timeline?limit=200"
+
+# 结构化脉象记录
+curl -s -H "Authorization: Bearer $TOKEN" \
+  "localhost:8000/api/v1/patients/$PID/pulse-records?from=2026-11-01&to=2026-11-30"
+```
+
+- `timeline` 按需聚合：逐会话读 checkpoint，量表/脉象/体质从各自表读，**不建汇总表**。
+- `visits` 按 `created_at` 倒序（最近在上），`trends` 按同一时间正序。
+- 舌象增删只在后端算（`added`/`removed` 集合差）；首次就诊 `removed` 恒空，
+  没有舌象原子的就诊不进 `trends.tongue`。
+- `limit` 取 1–200；超出时只返最近 200 次并把 `truncated` 置真。
+- `pulse_record` 只由 `POST /sessions/$SID/modality` 的 `report` 分支写入；
+  手动勾原子不写。「平」脉也写（确实测了一次，只是没有原子）。
+  整份报告仍在 `raw_payload`，用 `payload_id` 回指。
+
+## 13. 调方建议
+
+```bash
+curl -s -H "Authorization: Bearer $TOKEN" localhost:8000/api/v1/sessions/$SID/advice
+```
+
+```json
+{
+  "formula": {"name":"半夏泻心汤","composition":[...],"dosage":"...","course":"..."},
+  "adjustments": [
+    {"when":"嗳气","add":["代赭石"],"matched_atoms":["L1-S010"],"source":"atom"}
+  ],
+  "skipped": [{"when":"情绪抑郁","add":["郁金"],"source":"no_atoms"}],
+  "verdict": {
+    "kind":"continue","reason":"量表改善且证型未变，建议继服",
+    "basis":{"scale_delta":6,"syndrome_changed":false,"prev_session_id":"..."}
+  },
+  "cautions": []
+}
+```
+
+- `adjustments` 只列 `when_atoms` 命中本次有效证据的规则；没命中的不返回，
+  没有原子的 7 条进 `skipped` 让医生自己判断（不做关键词猜测）。
+- `verdict` 四象限：量表分升降 × 证型是否变化 → `continue` / `adjust` / `reassess`。
+  首诊返回 `null`。**不做剂量建议**（知识包无剂量数据）。
+- 出方之前（或该证型无指南方）返回空结构而不是 404，面板可常挂该区域。
+
 ## 错误
 
 统一形状：
@@ -332,6 +424,9 @@ curl -s -H "Authorization: Bearer $TOKEN" localhost:8000/api/v1/graph/subgraph
 | 422 | `invalid_session_id` / `invalid_query` | 路径或查询参数不合法 |
 | 422 | `unknown_atom` / `contract_invalid` / `empty_change` | 原子/契约/空变更 |
 | 422 | `invalid_patient` | 患者姓名为空或年龄越界 |
+| 422 | `patient_required` / `invalid_answers` | 会话无患者 / 量表答案缺失或越界 |
+| 422 | `invalid_path` | 体质作答含未知题号、非法选项或走不到的题 |
+| 422 | `invalid_limit` | `timeline` 的 limit 不在 1–200 |
 | 503 | `llm_unavailable` | 未配置大模型 |
 | 503 | `graph_unavailable` | 当前部署没有图谱能力（未接 Neo4j） |
 
@@ -343,12 +438,13 @@ curl -s -H "Authorization: Bearer $TOKEN" localhost:8000/api/v1/graph/subgraph
 ```
 var/
 ├── sessions.db    LangGraph checkpoint（对话与状态）
-└── app.db         user / patient / session / raw_payload / app_meta（schema_version）
+├── app.db         user / patient / session / raw_payload / app_meta
+                   scale_attempt / constitution_assessment / pulse_record
 ```
 
 两个库分开：前者归 LangGraph，后者归业务表；备份、迁移各自独立。
-`app.db` 的表结构版本由 `migrations.py` 递增，当前 v3（v3 增加 `patient` 表与
-`session.patient_id`）；新模块加表沿用同一入口。
+`app.db` 的表结构版本由 `migrations.py` 递增，当前 v4：v3 增加 `patient` 表与
+`session.patient_id`，v4 增加量表、体质自检、脉象记录三张表；新模块加表沿用同一入口。
 
 ## 单端口演示（可选）
 

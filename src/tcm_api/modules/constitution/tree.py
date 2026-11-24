@@ -72,14 +72,14 @@ def _question(step: str, key: str, title: str) -> dict:
     }
 
 
-def _walk_core(answers: dict[str, str]) -> tuple[list[str], int, str | None]:
-    """返回 (path, 核心得分, 终止原因)。终止原因: end / medical / None（还没走完）。"""
+def _walk_core(answers: dict[str, str]) -> tuple[list[str], int, str | None, str | None]:
+    """返回 (path, 核心得分, 终止原因, 待答题)。终止原因: end / medical / None。"""
     path: list[str] = []
     score = 0
     current = "A"
     while current in CORE:
         if current not in answers:
-            return path, score, None
+            return path, score, None, current
         value = answers[current]
         _title, options = CORE[current]
         if value not in options:
@@ -88,9 +88,9 @@ def _walk_core(answers: dict[str, str]) -> tuple[list[str], int, str | None]:
         path.append(current)
         score += points
         if nxt in ("end", "medical"):
-            return path, score, nxt
+            return path, score, nxt, None
         current = nxt
-    return path, score, "end"
+    return path, score, "end", None
 
 
 def _accompany_for(path: list[str]) -> list[tuple[str, str]]:
@@ -174,9 +174,10 @@ def advance(answers: dict[str, str]) -> dict[str, Any]:
     if stray:
         raise ValueError(f"unreachable: 走不到的题号 {stray}")
 
-    path, core_score, reason = _walk_core(answers)
+    path, core_score, reason, pending = _walk_core(answers)
     if reason is None:
-        current = path[-1] if path else "A"
+        # pending 是「走到但没有答案」的那一题，不是已答最后一题
+        current = pending or "A"
         return _question("core", current, CORE[current][0])
     if reason == "medical":
         return _medical_referral(path)

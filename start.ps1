@@ -51,6 +51,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# Test-NetConnection 会画进度条，启动日志里很难看
+$ProgressPreference = 'SilentlyContinue'
 $root = $PSScriptRoot
 Set-Location $root
 
@@ -78,6 +80,29 @@ function Resolve-LocalPath {
     if (-not $Path) { return '' }
     if ([System.IO.Path]::IsPathRooted($Path)) { return $Path }
     return (Join-Path $root $Path)
+}
+
+# Test-NetConnection 会画进度条并可能卡几秒，这里用带超时的纯套接字探测。
+# localhost 在 Windows 上常先解析到 ::1，而 Neo4j 默认只监听 IPv4，故本机名要三种都试。
+function Test-Port {
+    param([string]$TargetHost, [int]$TargetPort, [int]$TimeoutMs = 1000)
+    $candidates = if ($TargetHost -in @('localhost', '127.0.0.1', '::1')) {
+        @($TargetHost, '127.0.0.1', '::1') | Select-Object -Unique
+    } else {
+        @($TargetHost)
+    }
+    foreach ($candidate in $candidates) {
+        $client = New-Object System.Net.Sockets.TcpClient
+        try {
+            $task = $client.ConnectAsync($candidate, $TargetPort)
+            if ($task.Wait($TimeoutMs) -and $client.Connected) { return $true }
+        } catch {
+            # 换下一个候选地址
+        } finally {
+            $client.Dispose()
+        }
+    }
+    return $false
 }
 
 # ---- 1. 依赖 ----
@@ -132,10 +157,7 @@ $env:TCM_API_JWT_SECRET = $jwt
 
 $bundle = if ($BundleDir) { $BundleDir } else { Get-Setting 'TCM_BUNDLE_DIR' '.\bundle' }
 $bundlePath = Resolve-LocalPath $bundle
-if (-not (Test-Path (Join-Path $bundlePath 'manifest.json'))) {
-    Note "发布包里没有 manifest.json：$bundlePath"
-    Halt '发布包是启动的硬依赖。用 -BundleDir 指定，或把 bundle-* 解压到 ./bundle 后重跑'
-}
+$bundleReady = Test-Path (Join-Path $bundlePath 'manifest.json')
 if ($BundleDir) {
     # 命令行指定的包要显式写进环境，否则 .env 里的 ./bundle 会盖过它
     $env:TCM_BUNDLE_DIR = $bundlePath
@@ -150,15 +172,22 @@ if (-not (Test-Path $onnx)) {
 
 $neo4jPassword = Get-Setting 'TCM_NEO4J_PASSWORD'
 if (-not $neo4jPassword -or $neo4jPassword -eq 'change-me') {
+    # 顺手兼容本机已有的 NEO4J_PASSWORD，省得再抄一遍
+    $shared = [Environment]::GetEnvironmentVariable('NEO4J_PASSWORD')
+    if ($shared) {
+        $neo4jPassword = $shared
+        $env:TCM_NEO4J_PASSWORD = $shared
+        Say '使用环境变量 NEO4J_PASSWORD 作为 TCM_NEO4J_PASSWORD'
+    }
+}
+if (-not $neo4jPassword -or $neo4jPassword -eq 'change-me') {
     Note 'TCM_NEO4J_PASSWORD 仍是占位值：改为真实口令（.env 或同名环境变量）后再启动'
 }
 
 $neo4jUri = Get-Setting 'TCM_NEO4J_URI' 'bolt://localhost:7687'
 try {
     $neo4j = [uri]$neo4jUri
-    $reachable = Test-NetConnection -ComputerName $neo4j.Host -Port $neo4j.Port `
-        -InformationLevel Quiet -WarningAction SilentlyContinue
-    if (-not $reachable) {
+    if (-not (Test-Port -TargetHost $neo4j.Host -TargetPort $neo4j.Port)) {
         Note "Neo4j 未监听 $($neo4j.Host):$($neo4j.Port)，启动会失败"
     }
 } catch {
@@ -176,11 +205,17 @@ try {
 } catch {
     $occupied = $null
 }
+
+# ---- 4. 硬性前置（提示都打完了再拦）----
+if (-not $bundleReady) {
+    Note "发布包里没有 manifest.json：$bundlePath"
+    Halt '发布包是启动的硬依赖。用 -BundleDir 指定，或把 bundle-* 解压到 ./bundle 后重跑'
+}
 if ($occupied) {
     Halt "端口 $Port 已被占用（PID $($occupied[0].OwningProcess)）：换 -Port，或先停掉旧进程"
 }
 
-# ---- 4. 运行期环境变量 ----
+# ---- 5. 运行期环境变量 ----
 if ($DataDir) { $env:TCM_API_DATA_DIR = $DataDir }
 
 if (-not $NoWeb) {
@@ -199,14 +234,14 @@ if (-not $NoWeb) {
     }
 }
 
-# ---- 5. 依赖同步 ----
+# ---- 6. 依赖同步 ----
 if ($Sync -or -not (Test-Path (Join-Path $root '.venv'))) {
     Say '同步依赖（uv sync）…'
     & uv sync
     if ($LASTEXITCODE -ne 0) { Halt 'uv sync 失败' }
 }
 
-# ---- 6. 启动 ----
+# ---- 7. 启动 ----
 $uvicornArgs = @(
     'run', 'uvicorn', 'tcm_api.app:create_app',
     '--factory', '--host', $BindHost, '--port', "$Port"

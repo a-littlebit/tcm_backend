@@ -13,6 +13,7 @@ class MessageRequest(BaseModel):
 
 class CreateSessionRequest(BaseModel):
     title: str = ""
+    patient_id: str | None = None
 
 
 class EvidenceAdd(BaseModel):

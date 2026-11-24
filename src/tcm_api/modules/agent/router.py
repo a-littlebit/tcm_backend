@@ -44,7 +44,9 @@ def create_session(
     container: Container = Depends(get_container),
     doctor: Doctor = Depends(current_doctor),
 ) -> dict:
-    return AgentService(container).create_session(doctor, body.title)
+    return AgentService(container).create_session(
+        doctor, body.title, body.patient_id
+    )
 
 
 @router.get("/sessions")

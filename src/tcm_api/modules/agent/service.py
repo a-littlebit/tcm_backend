@@ -52,6 +52,8 @@ class AgentService:
         body["run"] = (
             {"run_id": run.run_id, "turn": run.turn} if run is not None else None
         )
+        record = self._container.db.get_session(session_id)
+        body["patient"] = self._patient_view(record["patient_id"] if record else None)
         return body
 
     def _translate(self, exc: SessionWriteRejected) -> ApiError:
@@ -186,10 +188,37 @@ class AgentService:
 
     # ---- 会话集合 ----
 
-    def create_session(self, doctor: Doctor, title: str = "") -> dict:
+    def create_session(
+        self, doctor: Doctor, title: str = "", patient_id: str | None = None
+    ) -> dict:
         """只登记归属，不预建 checkpoint：首次发消息时 ``respond`` 自己落第一份。"""
-        record = self._container.db.create_session(doctor.id, title.strip())
+        if patient_id is not None:
+            patient = self._container.db.get_patient(patient_id)
+            if patient is None or patient["owner_id"] != doctor.id:
+                raise ApiError(404, "patient_not_found", "患者不存在")
+        record = self._container.db.create_session(
+            doctor.id, title.strip(), patient_id=patient_id
+        )
         return {"session_id": record["id"]}
+
+    def _patient_view(self, patient_id: str | None) -> dict | None:
+        """患者摘要；表头 join 在 API 层做，推理层不感知患者。"""
+        if not patient_id:
+            return None
+        row = self._container.db.get_patient(patient_id)
+        if row is None:
+            return None
+        counts = self._container.db.session_counts_by_patient(row["owner_id"])
+        return {
+            "id": row["id"],
+            "name": row["name"],
+            "gender": row["gender"],
+            "age": row["age"],
+            "phone": row["phone"],
+            "past_history": row["past_history"],
+            "allergy": row["allergy"],
+            "visit_count": counts.get(row["id"], 0),
+        }
 
     def list_sessions(self, doctor: Doctor, limit: int = 20) -> dict:
         """列表只读当前页的 checkpoint：一次 20 条 ``get_state`` 可接受，全表扫描不行。"""
@@ -219,4 +248,6 @@ class AgentService:
             "stage": inference.stage.value,
             "evidence_count": len(inference.active_ids()),
             "last_message": last,
+            "patient": self._patient_view(row.get("patient_id")),
+            "has_emr": values.get("emr") is not None,
         }

@@ -21,6 +21,7 @@ def _routers() -> list:
     from .modules.advice.router import router as advice_router
     from .modules.auth.router import router as auth_router
     from .modules.graph.router import router as graph_router
+    from .modules.ops.router import router as ops_router
     from .modules.patient.router import router as patient_router
     from .modules.review.router import router as review_router
     from .modules.constitution.router import router as constitution_router
@@ -37,6 +38,7 @@ def _routers() -> list:
         constitution_router,
         review_router,
         advice_router,
+        ops_router,
     ]
 
 

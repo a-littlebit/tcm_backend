@@ -43,17 +43,6 @@ class EmrPatch(BaseModel):
     advice: str | None = None
 
 
-class EmrPatch(BaseModel):
-    """病历正文局部更新：只改出现的字段，空串视为显式清空。"""
-
-    chief_complaint: str | None = None
-    present_illness: str | None = None
-    diagnosis: str | None = None
-    treatment_principle: str | None = None
-    prescription: str | None = None
-    advice: str | None = None
-
-
 class ModalityRequest(BaseModel):
     kind: Literal["tongue", "pulse"]
     payload: dict = Field(default_factory=dict)

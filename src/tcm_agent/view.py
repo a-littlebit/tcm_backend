@@ -158,6 +158,7 @@ def _evidence(state: AgentState, repo: Any) -> tuple[list[EvidenceView], list[Me
             confidence=ev.confidence,
             raw=ev.raw,
             status=ev.status,
+            raw_payload_ref=ev.raw_payload_ref,
         ))
         if atom_id == PSEUDO_ATOM_ID:
             mentions.extend(

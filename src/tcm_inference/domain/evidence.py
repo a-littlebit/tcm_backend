@@ -35,6 +35,8 @@ class Evidence(BaseModel):
     raw: str | None = None
     model_version: str | None = None
     corrected_from: str | None = None
+    # 指向 app.db 里 raw_payload 表的主键；只有多模态识别会带
+    raw_payload_ref: str | None = None
     status: EvidenceStatus = "active"
     # 仅 PSEUDO_ATOM_ID 使用：同一伪原子下累积全部库外表述
     mentions: list[Mention] = []

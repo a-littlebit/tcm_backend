@@ -24,11 +24,18 @@ from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.errors import GraphRecursionError
 
+from tcm_inference.domain.state import Stage
+from tcm_inference.steps import redflag as redflag_step
 from tcm_inference.steps.base import Deps
 
 from . import events
 from .graph import MAX_TOOL_ROUNDS, build_graph
-from .state import AgentState, initial_state
+from .state import (
+    EDITABLE_STAGES,
+    FROZEN_STAGES,
+    AgentState,
+    initial_state,
+)
 from .view import SessionView, from_state
 
 # 状态里可能出现的自有类型：显式登记，避免 msgpack 反序列化告警，
@@ -61,6 +68,15 @@ _STOP = object()
 
 def make_serde() -> JsonPlusSerializer:
     return JsonPlusSerializer(allowed_msgpack_modules=ALLOWED_MSGPACK_MODULES)
+
+
+class SessionWriteRejected(Exception):
+    """会话层拒绝写入。``code`` 由 API 映射成 HTTP 状态码。"""
+
+    def __init__(self, code: str, message: str) -> None:
+        self.code = code
+        self.message = message
+        super().__init__(f"{code}: {message}")
 
 
 class Session:
@@ -100,6 +116,56 @@ class Session:
 
     def snapshot(self) -> SessionView:
         return from_state(self.values(), self._deps)
+
+    # ---- 面板写入（医生改证据 / 上传舌脉） ----
+
+    def _require_writable(self) -> None:
+        """写前置：不忙、不冻结、阶段可编辑。
+
+        检查与提交之间没有 await，因此在事件循环里是原子的：不会出现
+        「检查通过后另一个请求插进来改状态」的窗口。
+        """
+        if self._lock.locked():
+            raise SessionWriteRejected("session_busy", "本会话还有一轮未结束")
+        stage = self.values()["inference"].stage
+        if stage in FROZEN_STAGES:
+            raise SessionWriteRejected(
+                "session_frozen",
+                f"会话已{'中断' if stage == Stage.HALTED else '结束'}，证据冻结",
+            )
+        if stage not in EDITABLE_STAGES:
+            raise SessionWriteRejected(
+                "stage_not_editable",
+                f"当前阶段 {stage.value} 证据已锁定，需医生先回退辨证",
+            )
+
+    def _commit(self, inference) -> int:
+        version = int(self.values().get("version") or 0) + 1
+        self._graph().update_state(
+            self.config, {"inference": inference, "version": version}
+        )
+        return version
+
+    async def apply_evidence(self, add=(), remove=(), source: str = "doctor"):
+        """医生侧增删证据，返回新快照。
+
+        ``add`` 是完整 :class:`Evidence`（来源由调用方给）；``remove`` 是原子 id 列表，
+        删除写 ``status=removed_by_doctor`` 并保留原值。写完全部后跑一次红旗检查。
+        """
+        self._require_writable()
+        state = self.values()["inference"]
+        for evidence in add:
+            state = state.with_evidence(evidence)
+        for atom_id in remove:
+            current = state.evidence.get(atom_id)
+            if current is None or not current.active:
+                continue  # 幂等：已删除或不存在都不报错
+            state = state.with_evidence(
+                current.model_copy(update={"status": "removed_by_doctor"})
+            )
+        state = redflag_step.run(state, self._deps)
+        self._commit(state)
+        return self.snapshot()
 
     # ---- 写 ----
 

@@ -281,3 +281,36 @@ def build(
     picked |= set(lex_rank(text, repo, k=k_lex))
 
     return [a["name"] for a in atoms if a["name"] in picked]
+
+
+def semantic_scores(
+    query: str, repo: KnowledgeRepository, embedder: Embedder | None
+) -> dict[str, float]:
+    """返回 ``{原子名: 0..1 语义相似度}``；embedder 为空时返回空表。
+
+    复用 :func:`_vectors` 的原子向量缓存，避免与 build() 各算一遍。
+    """
+    if embedder is None or not query:
+        return {}
+    names, matrix = _vectors(repo, embedder)
+    vector = embedder.embed_query(query)
+    return {
+        name: max(0.0, _cosine(row, vector))
+        for name, row in zip(names, matrix)
+    }
+
+
+def lex_scores(text: str, repo: KnowledgeRepository) -> dict[str, float]:
+    """返回 ``{原子名: bm25/(bm25+5)}``，复用 :func:`_lex_index` 的字面索引。
+
+    5 是按当前知识包约百个原子的量级取的饱和常数；原子数大幅增长后需重标。
+    """
+    terms = _char_terms([text])
+    if not terms:
+        return {}
+    atoms, bm = _lex_index(repo)
+    out: dict[str, float] = {}
+    for i, atom in enumerate(atoms):
+        value = bm.score(i, terms)
+        out[atom["name"]] = value / (value + 5)
+    return out

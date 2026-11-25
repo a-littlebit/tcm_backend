@@ -59,7 +59,8 @@ def rank_candidates(query: str, repo, embedder, top_k: int) -> list[dict]:
     """返回按综合匹配度降序的 ``[{atom_id, name, score}]``。
 
     分数 = 0.4*名称档 + 0.2*语义 + 0.15*BM25，天然分成互不重叠的四档：
-    原样命中 ≥0.8、顺序命中 0.4–0.75、纯语义 ≤0.2、纯字面 ≤0.15。
+    原样命中 ≥0.8、顺序命中 0.4–0.75、名称未命中 ≤0.35
+    （仅语义 ≤0.2、仅字面 ≤0.15）。
     召回池仍由 build_shortlist 决定（含修饰原子常驻），这里只负责排序。
     """
     names = build_shortlist(query, repo, embedder)

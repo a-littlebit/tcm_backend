@@ -150,6 +150,16 @@ async def post_modality(
     return await AgentService(container).upload_modality(session_id, body, doctor)
 
 
+@router.get("/catalog/atoms/search")
+def search_catalog_atoms(
+    q: str = Query("", max_length=200),
+    top_k: int = Query(20, ge=1, le=50),
+    container: Container = Depends(get_container),
+    doctor: Doctor = Depends(current_doctor),
+) -> dict:
+    return AgentService(container).search_atoms(q, top_k)
+
+
 @router.get("/catalog/atoms")
 def get_catalog(
     container: Container = Depends(get_container),

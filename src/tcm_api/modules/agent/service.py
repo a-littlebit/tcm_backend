@@ -61,6 +61,24 @@ class AgentService:
 
     # ---- 目录 ----
 
+    def search_atoms(self, query: str, top_k: int = 20) -> dict:
+        """症状原子粗筛：与 Agent 的 recall_atoms 共用同一函数与 embedder。"""
+        from tcm_agent.tools.recall import rank_candidates
+
+        normalized = (query or "").strip()
+        if not normalized:
+            raise ApiError(422, "empty_query", "搜索需要症状原话或关键词")
+
+        return {
+            "query": normalized,
+            "atoms": rank_candidates(
+                normalized,
+                self._container.deps.repo,
+                getattr(self._container.deps, "embedder", None),
+                top_k,
+            ),
+        }
+
     def catalog(self) -> dict:
         """全部 L1 原子按「轴 → 类」分组；面板选择器与舌脉录入共用这一份。"""
         atoms = self._container.deps.repo.atoms()

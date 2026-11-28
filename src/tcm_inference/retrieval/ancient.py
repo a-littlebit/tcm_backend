@@ -1,24 +1,23 @@
-"""古籍检索：离线索引候选 + 在线语义召回（Task 13a，不涉及 LLM）。
+"""古籍检索：在线语义召回（不涉及 LLM）。
 
-两路证据
+一路证据
 --------
-- **mapped**：发布包 ``index/ancient_index.json`` 已按证型算好的候选，取前
-  12 条。它们是离线用功效语义、字面、组成与权威度融合排序的结果，可离线
-  审计，也因此**优先**于在线召回。
 - **semantic**：用注入的 :class:`~tcm_inference.retrieval.embeddings.Embedder`
   把 ``query_text`` 编码，与 ``artifacts/vectors.npy``（已 L2 归一）做点积取
-  top20，再按行序映射回 ``corpus/corpus.jsonl``。
+  top20，再按行序映射回 ``artifacts/formulas.jsonl``（向量库元数据）。
 
-合并按方名去重、索引优先：同一首方在 index 里已有完整评分与理由，语义路只
-负责补索引漏掉的新方，且**最多补 3 条**（总量仍 ≤15），不做加权融合——两路
-分数口径不同，融合没有可比性。补位条数写进 ``notes``，便于审计。
+**证型级粗排先验（``index/ancient_index.json``）已废弃**：它是离线算好的
+「证型 → top100 候选」，阈值未校准、只覆盖 23 个证型，且与指南指方重复。
+现在古籍只剩「按患者表述找相似方」这一条路，定位是相似推荐而非专业建议。
+
+``mapped`` 字段保留空元组以兼容既有调用方与展示层。
 
 失败策略
 --------
 古籍是佐证，绝不伪造、也不静默混用不同版本的数据：向量清单的
-``bundle_version`` / ``corpus_sha256`` 与发布包对不上时整体 ``failed``，
+``bundle_version`` / ``corpus_sha256`` 与语料对不上时整体 ``failed``，
 ``notes`` 写明原因，由调用方决定是否降级展示。缺少嵌入器或向量产物只是
-"没有语义路"，索引候选仍然有效。
+"没有语义路"，此时 ``merged`` 为空。
 """
 
 from __future__ import annotations
@@ -31,8 +30,8 @@ from typing import Any, Iterable
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
 
-INDEX_REL = "index/ancient_index.json"
-CORPUS_REL = "corpus/corpus.jsonl"
+from ..bundle import locate_formulas
+
 VECTORS_NAME = "vectors.npy"
 VECTORS_MANIFEST_NAME = "vectors.manifest.json"
 
@@ -100,9 +99,11 @@ def _merge(
         if len(out) < MERGED_INDEX:
             out.append(hit)
 
+    # 索引已废弃：没有 mapped 时语义路填满整个名额；否则只补 SEMANTIC_FILL 条。
+    fill_cap = SEMANTIC_FILL if mapped else MERGED_LIMIT
     filled = 0
     for hit in semantic:
-        if filled >= SEMANTIC_FILL or len(out) >= MERGED_LIMIT:
+        if filled >= fill_cap or len(out) >= MERGED_LIMIT:
             break
         key = hit.name.strip()
         if not key or key in seen:
@@ -139,10 +140,10 @@ class AncientRetriever:
         self._version: str | None = None
         self._manifest_files: dict[str, str] = {}
 
-        self._index: dict | None = None
         self._vectors: np.ndarray | None = None
         self._names: list[str] | None = None
         self._offsets: list[int] | None = None
+        self._corpus_path: Path | None = None
 
         self._loaded = False
         self._failure: str | None = None
@@ -177,45 +178,20 @@ class AncientRetriever:
         self._loaded = True
         try:
             self._resolve_bundle()
-            assert self._root is not None
-            index_path = self._root / INDEX_REL
-            index = json.loads(index_path.read_text(encoding="utf-8"))
-            if not isinstance(index.get("syndromes"), dict):
-                raise ValueError("索引缺少 syndromes 映射")
-            self._index = index
-        except Exception as exc:  # 索引是 mapped 的唯一来源，坏了就整体失败
-            self._failure = f"古籍索引不可用：{type(exc).__name__}: {exc}"
+        except Exception as exc:  # 包路径解析失败：古籍整体不可用
+            self._failure = f"发布包路径不可解析：{type(exc).__name__}: {exc}"
+            return
+        self._notes.append("古籍改走在线向量召回，不再读离线索引")
 
     # -- 视图 -----------------------------------------------------------
 
     def _mapped(self, syndrome_id: str) -> tuple[AncientHit, ...]:
-        assert self._index is not None
-        block = self._index["syndromes"].get(syndrome_id)
-        if not isinstance(block, dict):
-            self._notes.append(f"索引无证型 {syndrome_id!r}")
-            return ()
-        hits: list[AncientHit] = []
-        for cand in (block.get("candidates") or ())[:MAPPED_LIMIT]:
-            if not isinstance(cand, dict) or not cand.get("name"):
-                continue
-            hits.append(AncientHit(
-                name=str(cand["name"]),
-                source=str(cand.get("source") or ""),
-                function=str(cand.get("function") or ""),
-                score=float(cand.get("total") or 0.0),
-                strong=bool(cand.get("strong", False)),
-                reasons=tuple(str(r) for r in cand.get("reasons") or ()),
-                composition=tuple(str(x) for x in cand.get("composition") or ()),
-                usage=str(cand.get("usage") or ""),
-                authority=float(cand.get("authority") or 0.0),
-                origin="index",
-                scores={
-                    str(k): float(v)
-                    for k, v in (cand.get("scores") or {}).items()
-                    if isinstance(v, (int, float))
-                },
-            ))
-        return tuple(hits)
+        """证型级离线索引已废弃，恒返回空。
+
+        保留方法名与 ``mapped`` 字段是为了不改 ``steps.ancient``、展示层与既有测试；
+        古籍现在只有语义召回一路。
+        """
+        return ()
 
     def _semantic(self, query_text: str) -> tuple[AncientHit, ...]:
         text = (query_text or "").strip()
@@ -266,12 +242,8 @@ class AncientRetriever:
     # -- 向量与语料 -----------------------------------------------------
 
     def _corpus_sha(self) -> str | None:
-        assert self._root is not None
-        listed = self._manifest_files.get(CORPUS_REL)
-        if listed:
-            return listed
-        path = self._root / CORPUS_REL
-        return _sha256(path) if path.is_file() else None
+        path = locate_formulas(self.artifact_dir, self._root)
+        return _sha256(path) if path else None
 
     def _ensure_vectors(self) -> bool:
         """校验产物同源后按需加载；不满足时只关掉语义路或整体失败。"""
@@ -290,18 +262,21 @@ class AncientRetriever:
             self._failure = f"向量清单不可读：{type(exc).__name__}: {exc}"
             return False
 
-        if self._version is not None and str(meta.get("bundle_version")) != self._version:
+        # 同源判据以**语料哈希**为准：它才决定「向量行序 ↔ 语料行序」是否对齐。
+        # bundle_version 只作旧清单的兜底——重新打包（知识没变、版本号变）不该
+        # 让向量失效，否则每次重出包都要重算 20,989 条嵌入。
+        expected = self._corpus_sha()
+        listed_sha = meta.get("corpus_sha256")
+        if expected and listed_sha is not None:
+            if str(listed_sha) != expected:
+                self._failure = (
+                    f"向量产物的 corpus_sha256={listed_sha!r} 与语料 {expected!r} 不一致"
+                )
+                return False
+        elif self._version is not None and str(meta.get("bundle_version")) != self._version:
             self._failure = (
                 f"向量产物的 bundle_version={meta.get('bundle_version')!r} "
                 f"与发布包 {self._version!r} 不一致"
-            )
-            return False
-
-        expected = self._corpus_sha()
-        if expected and str(meta.get("corpus_sha256")) != expected:
-            self._failure = (
-                f"向量产物的 corpus_sha256={meta.get('corpus_sha256')!r} "
-                f"与语料 {expected!r} 不一致"
             )
             return False
 
@@ -326,11 +301,14 @@ class AncientRetriever:
         """一次扫描记下每行的名称与字节偏移；命中行再按偏移解析，省内存。"""
         if self._names is not None:
             return
-        assert self._root is not None
+        path = locate_formulas(self.artifact_dir, self._root)
+        if path is None:
+            raise FileNotFoundError("缺少语料 artifacts/formulas.jsonl")
+        self._corpus_path = path
         names: list[str] = []
         offsets: list[int] = []
         offset = 0
-        with (self._root / CORPUS_REL).open("rb") as f:
+        with path.open("rb") as f:
             for line in f:
                 if line.strip():
                     names.append(str(json.loads(line).get("name") or ""))
@@ -342,8 +320,8 @@ class AncientRetriever:
         assert self._names is not None and self._offsets is not None
         if not 0 <= row < len(self._offsets):
             return None
-        assert self._root is not None
-        with (self._root / CORPUS_REL).open("rb") as f:
+        assert self._corpus_path is not None
+        with self._corpus_path.open("rb") as f:
             f.seek(self._offsets[row])
             return json.loads(f.readline())
 

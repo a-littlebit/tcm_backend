@@ -21,10 +21,26 @@ REQUIRED = {
     "knowledge/syndrome_function_map.json",
     "knowledge/treatment_lexemes.json",
     "corpus/corpus.jsonl",
-    "index/ancient_index.json",
 }
 
 MANIFEST_NAME = "manifest.json"
+
+# 语料是**向量库的元数据**（向量行序 ↔ 语料行序），不属于知识。
+# 发布包里它是离线输入；`bootstrap` 会把它发布到产物目录，之后在线只读产物目录。
+# 发布包不再包含 `index/ancient_index.json`：证型级粗排先验已废弃，古籍走在线向量召回。
+FORMULAS_NAME = "formulas.jsonl"
+
+
+def locate_formulas(artifact_dir: str | Path, bundle_root: str | Path | None = None) -> Path | None:
+    """语料位置：优先产物目录（在线），回落到发布包（离线/过渡期）。"""
+    candidate = Path(artifact_dir) / FORMULAS_NAME
+    if candidate.is_file():
+        return candidate
+    if bundle_root is not None:
+        legacy = Path(bundle_root) / "corpus" / "corpus.jsonl"
+        if legacy.is_file():
+            return legacy
+    return None
 
 
 @dataclass(frozen=True)

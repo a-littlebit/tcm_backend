@@ -143,3 +143,17 @@ uv run python etl/export_bundle.py --out dist/bundle-2026.11.23.1
 
 产出后把目录挂到推理机的 `TCM_BUNDLE_DIR`，跑一次 `bootstrap` 与
 `scripts/acceptance.py` 即可验收。
+
+## 2026-11-29 变更：古籍不再依赖离线索引，语料移出发布包
+
+| 项 | 之前 | 现在 |
+|---|---|---|
+| `index/ancient_index.json` | 发布包内，在线按证型取 top12「映射方」 | **已废弃**，发布包不再包含；古籍只有在线向量召回一路 |
+| 语料 | `bundle/corpus/corpus.jsonl`，在线直接读发布包 | 发布包仍是离线来源；`bootstrap` 复制到 `artifacts/formulas.jsonl`，**在线只读产物目录** |
+| 向量同源校验 | `bundle_version` + `corpus_sha256` 都要对 | 以 **`corpus_sha256`** 为准；`bundle_version` 仅作旧清单兜底 |
+
+原因：证型级粗排先验阈值未校准（S-09 抽检 95/100 被标强映射）、与指南指方重复，
+且它是最难自查的一块。去掉之后古籍定位回到「按患者表述找相似方」，与产品口径一致。
+
+发布包从 10 个文件变为 **9 个**（8 份 knowledge + corpus）。`bootstrap` 新增一步
+`formulas=copy|skip`，把语料发布到产物目录。

@@ -1,9 +1,11 @@
-"""古籍检索（Task 13a）。
+"""古籍检索：只有在线语义召回一路。
 
 两段：
-- 极小数据的纯逻辑测试：索引/语料/向量都现造，验证去重优先级、top15 截断与
-  版本不一致时的失败，**不依赖**发布包，必须常跑；
+- 极小数据的纯逻辑测试：语料/向量现造，验证去重、top15 截断、版本不一致与
+  嵌入器异常时的降级，**不依赖**发布包，必须常跑；
 - 真实数据测试：读 ``TCM_BUNDLE_DIR`` / ``TCM_ARTIFACT_DIR``，未设置则跳过。
+
+证型级离线索引已废弃，``mapped`` 恒为空；这里锁的是「没有索引也能正常工作」。
 """
 
 from __future__ import annotations
@@ -20,8 +22,7 @@ from tcm_inference.bundle import load_bundle
 from tcm_inference.retrieval.ancient import AncientRetriever
 
 DIM = 20
-INDEX_NAMES = [f"索-{i:02d}" for i in range(10)]
-SEMANTIC_NAMES = [f"语-{i:02d}" for i in range(10, 20)]
+CORPUS_NAMES = [f"语-{i:02d}" for i in range(DIM)]
 
 BUNDLE_DIR = os.environ.get("TCM_BUNDLE_DIR")
 ARTIFACT_DIR = os.environ.get("TCM_ARTIFACT_DIR")
@@ -51,16 +52,12 @@ def _sha256(path: Path) -> str:
 
 
 def _build_tiny(
-    tmp_path: Path, *, vector_version: str = "tiny", index_count: int = 10
+    tmp_path: Path, *, vector_version: str = "tiny", corpus_sha: str | None = None
 ) -> tuple[Path, Path]:
-    """造一个最小发布包 + 产物：``index_count`` 条索引候选、20 行语料、20×20 单位向量。"""
-    assert 0 < index_count <= DIM
+    """造一个最小发布包 + 产物：20 行语料、20×20 单位向量。"""
     root = tmp_path / "bundle"
     (root / "corpus").mkdir(parents=True)
-    (root / "index").mkdir()
-
-    index_names = [f"索-{i:02d}" for i in range(index_count)]
-    names = index_names + [f"语-{i:02d}" for i in range(index_count, DIM)]
+    names = list(CORPUS_NAMES)
     corpus_path = root / "corpus" / "corpus.jsonl"
     corpus_path.write_text(
         "\n".join(
@@ -82,32 +79,6 @@ def _build_tiny(
         encoding="utf-8",
     )
 
-    index = {
-        "version": 1.0,
-        "syndromes": {
-            "S-01": {
-                "name": "寒热错杂证",
-                "candidates": [
-                    {
-                        "name": name,
-                        "composition": ["甘草"],
-                        "source": "《测试》",
-                        "usage": "水煎服",
-                        "authority": 0.5,
-                        "function": f"功效-{name}",
-                        "scores": {"sem": 0.8, "lex": 0.5, "comp": 0.25, "auth": 0.5},
-                        "total": 0.9 - i * 0.01,
-                        "strong": i < 3,
-                        "reasons": [f"第{i}条理由"],
-                    }
-                    for i, name in enumerate(index_names)
-                ],
-            }
-        },
-    }
-    (root / "index" / "ancient_index.json").write_text(
-        json.dumps(index, ensure_ascii=False), encoding="utf-8"
-    )
     (root / "manifest.json").write_text(
         json.dumps({
             "schema_version": "tcm_bundle.v1",
@@ -123,7 +94,7 @@ def _build_tiny(
     (art / "vectors.manifest.json").write_text(
         json.dumps({
             "bundle_version": vector_version,
-            "corpus_sha256": _sha256(corpus_path),
+            "corpus_sha256": corpus_sha or _sha256(corpus_path),
             "dim": DIM,
             "count": DIM,
             "normalize": True,
@@ -138,66 +109,40 @@ def _descending_query() -> list[float]:
     return (raw / np.linalg.norm(raw)).tolist()
 
 
-def test_merge_dedupes_index_first_and_truncates(tmp_path: Path) -> None:
+def test_semantic_only_fills_merged_limit(tmp_path: Path) -> None:
+    """没有索引：语义 20 条，merged 截到 15，按名去重且全为 semantic。"""
     root, art = _build_tiny(tmp_path)
     retriever = AncientRetriever(root, art, embedder=FixedEmbedder(_descending_query()))
 
     evidence = retriever.retrieve(syndrome_id="S-01", query_text="胃脘灼热反酸")
 
     assert evidence.status == "ok"
-    assert len(evidence.mapped) == 10
+    assert evidence.mapped == ()          # 离线索引已废弃
     assert len(evidence.semantic) == 20
-
     names = [hit.name for hit in evidence.merged]
-    assert len(names) == 13
-    assert len(set(names)) == 13
-    # 索引 10 条全保留，语义最多补 3 条新方
-    assert names == INDEX_NAMES + SEMANTIC_NAMES[:3]
-    assert any("语义补位 3 条" in note for note in evidence.notes)
-
-    by_name = {hit.name: hit for hit in evidence.merged}
-    assert by_name["索-00"].origin == "index"
-    assert by_name["索-00"].score == pytest.approx(0.9)
-    assert by_name["索-00"].scores["sem"] == pytest.approx(0.8)
-    assert by_name["索-00"].reasons == ("第0条理由",)
-    assert by_name["语-10"].origin == "semantic"
+    assert len(names) == 15
+    assert len(set(names)) == 15
+    assert names == CORPUS_NAMES[:15]     # 向量按降序排，语料顺序即得分顺序
+    assert all(hit.origin == "semantic" for hit in evidence.merged)
+    assert any("语义补位 15 条" in note for note in evidence.notes)
 
 
-def test_semantic_new_formulas_fill_at_most_three(tmp_path: Path) -> None:
-    """索引满 15 条时，merged 只取前 12 + 语义新方 ≤3，语义新方必须能进。"""
-    root, art = _build_tiny(tmp_path, index_count=15)
-    retriever = AncientRetriever(root, art, embedder=FixedEmbedder(_descending_query()))
-
-    evidence = retriever.retrieve(syndrome_id="S-01", query_text="胃脘灼热反酸")
-
-    assert evidence.status == "ok"
-    assert len(evidence.mapped) == 15
-    assert len(evidence.semantic) == 20
-
-    expected = [f"索-{i:02d}" for i in range(12)] + [
-        f"语-{i:02d}" for i in range(15, 18)
-    ]
-    assert [hit.name for hit in evidence.merged] == expected
-    assert [hit.origin for hit in evidence.merged[12:]] == ["semantic"] * 3
-    assert any("语义补位 3 条" in note for note in evidence.notes)
-
-
-def test_empty_query_keeps_index_and_status(tmp_path: Path) -> None:
+def test_empty_query_skips_embedder(tmp_path: Path) -> None:
     root, art = _build_tiny(tmp_path)
     embedder = FixedEmbedder(_descending_query())
     retriever = AncientRetriever(root, art, embedder=embedder)
 
     evidence = retriever.retrieve(syndrome_id="S-01", query_text="  ")
 
-    assert evidence.status == "ok"
-    assert len(evidence.mapped) == 10
-    assert evidence.semantic == ()
-    assert len(evidence.merged) == 10
+    assert evidence.status == "unavailable"   # 没有索引也没有查询：无佐证可给
+    assert evidence.mapped == () and evidence.semantic == ()
+    assert evidence.merged == ()
     assert embedder.calls == []
 
 
-def test_vector_version_mismatch_fails_without_mixing(tmp_path: Path) -> None:
-    root, art = _build_tiny(tmp_path, vector_version="other")
+def test_corpus_hash_mismatch_fails_without_mixing(tmp_path: Path) -> None:
+    """同源判据看语料哈希：哈希对不上说明向量与语料不是一套，整体失败。"""
+    root, art = _build_tiny(tmp_path, corpus_sha="0" * 64)
     retriever = AncientRetriever(root, art, embedder=FixedEmbedder(_descending_query()))
 
     evidence = retriever.retrieve(syndrome_id="S-01", query_text="胃脘灼热反酸")
@@ -206,7 +151,7 @@ def test_vector_version_mismatch_fails_without_mixing(tmp_path: Path) -> None:
     assert evidence.mapped == ()
     assert evidence.semantic == ()
     assert evidence.merged == ()
-    assert any("bundle_version" in note for note in evidence.notes)
+    assert any("corpus_sha256" in note for note in evidence.notes)
 
 
 class BoomEmbedder(FixedEmbedder):
@@ -241,16 +186,6 @@ def ancient_retriever() -> AncientRetriever:
 
 
 @real_data
-def test_real_mapped_contains_anchor(ancient_retriever: AncientRetriever) -> None:
-    evidence = ancient_retriever.retrieve(syndrome_id="S-01")
-
-    assert evidence.status == "ok"
-    assert 0 < len(evidence.mapped) <= 15
-    assert "半夏泻心汤" in [hit.name for hit in evidence.mapped]
-    assert all(hit.origin == "index" for hit in evidence.mapped)
-
-
-@real_data
 def test_real_semantic_matches_corpus(ancient_retriever: AncientRetriever) -> None:
     evidence = ancient_retriever.retrieve(
         syndrome_id="S-01", query_text="胃脘灼热反酸"
@@ -258,11 +193,13 @@ def test_real_semantic_matches_corpus(ancient_retriever: AncientRetriever) -> No
 
     assert evidence.status == "ok"
     assert 0 < len(evidence.semantic) <= 20
+    from tcm_inference.bundle import locate_formulas
+
+    path = locate_formulas(ARTIFACT_DIR, BUNDLE_DIR)
+    assert path is not None
     corpus_names = {
         json.loads(line)["name"]
-        for line in (Path(BUNDLE_DIR) / "corpus" / "corpus.jsonl")
-        .read_text(encoding="utf-8")
-        .splitlines()
+        for line in path.read_text(encoding="utf-8").splitlines()
         if line.strip()
     }
     assert {hit.name for hit in evidence.semantic} <= corpus_names

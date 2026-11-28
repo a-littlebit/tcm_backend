@@ -27,7 +27,6 @@ from tcm_inference.retrieval.onnx_embed import OnnxEmbeddings
 
 MODEL_NAME = "BAAI/bge-small-zh-v1.5"
 MODEL_DIRNAME = "bge-small-zh-v1.5"
-CORPUS_REL = "corpus/corpus.jsonl"
 VECTORS_NAME = "vectors.npy"
 MANIFEST_NAME = "vectors.manifest.json"
 
@@ -71,9 +70,11 @@ def build(
     """编码并落盘，返回写出的 manifest。``embedder`` 可注入（测试用）。"""
     bundle_dir = Path(bundle_dir)
     out_dir = Path(out_dir)
-    corpus_path = bundle_dir / CORPUS_REL
-    if not corpus_path.is_file():
-        raise FileNotFoundError(f"找不到语料: {corpus_path}")
+    from tcm_inference.bundle import locate_formulas
+
+    corpus_path = locate_formulas(out_dir, bundle_dir)
+    if corpus_path is None:
+        raise FileNotFoundError("找不到语料：artifacts/formulas.jsonl 与 bundle 内 corpus 都不存在")
     manifest_path = bundle_dir / "manifest.json"
     bundle_version = (
         json.loads(manifest_path.read_text(encoding="utf-8")).get("bundle_version")

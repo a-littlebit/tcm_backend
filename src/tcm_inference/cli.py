@@ -15,19 +15,19 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import shutil
 import sys
 from pathlib import Path
 
 from neo4j import GraphDatabase
 
-from .bundle import MANIFEST_NAME, Bundle, load_bundle
+from .bundle import FORMULAS_NAME, MANIFEST_NAME, Bundle, load_bundle, locate_formulas
 from .config import Settings
 from .domain.result import DiagnosisSnapshot
 from .domain.state import InferenceState
 from .service import InferenceService
 from .steps.base import FollowupRequest, Result, StepNotReady
 
-CORPUS_REL = "corpus/corpus.jsonl"
 VECTORS_NAME = "vectors.npy"
 VECTORS_MANIFEST_NAME = "vectors.manifest.json"
 MODEL_DIRNAME = "bge-small-zh-v1.5"
@@ -113,7 +113,23 @@ def _vectors_up_to_date(bundle: Bundle, out_dir: Path) -> bool:
         return False
     if str(meta.get("bundle_version")) != bundle.version:
         return False
-    return str(meta.get("corpus_sha256")) == _sha256(bundle.path(CORPUS_REL))
+    path = locate_formulas(out_dir, bundle.root)
+    return path is not None and str(meta.get("corpus_sha256")) == _sha256(path)
+
+
+def _publish_formulas(bundle: Bundle, out_dir: Path) -> str:
+    """把语料发布到产物目录。
+
+    语料是**向量库的元数据**（向量行序 ↔ 语料行序），不是知识；发布包只是它的
+    离线来源。发到产物目录之后，在线只读产物目录，发布包可以整个删掉。
+    """
+    src = bundle.path("corpus/corpus.jsonl")
+    dst = out_dir / FORMULAS_NAME
+    if dst.is_file() and _sha256(dst) == _sha256(src):
+        return "skip"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, dst)
+    return "copy"
 
 
 def _build_vectors(bundle: Bundle, out_dir: Path) -> None:
@@ -151,6 +167,7 @@ def cmd_bootstrap(args: argparse.Namespace, settings: Settings) -> int:
         graph_action = "import"
 
     out_dir = Path(settings.artifact_dir)
+    formulas_action = _publish_formulas(bundle, out_dir)
     if _vectors_up_to_date(bundle, out_dir):
         vectors_action = "skip"
     else:
@@ -168,7 +185,7 @@ def cmd_bootstrap(args: argparse.Namespace, settings: Settings) -> int:
 
     print(
         f"bootstrap ok bundle={bundle.version} graph={graph_action} "
-        f"vectors={vectors_action} verify=ok "
+        f"formulas={formulas_action} vectors={vectors_action} verify=ok "
         f"atoms={result['actual']['atoms']} syndromes={result['actual']['syndromes']} "
         f"herbs={result['actual']['herbs']} formulas={result['actual']['formulas']}"
     )

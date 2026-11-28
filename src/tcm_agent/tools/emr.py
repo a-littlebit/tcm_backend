@@ -6,9 +6,10 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from tcm_inference.domain.result import Result
 from tcm_inference.domain.state import Stage
@@ -37,9 +38,24 @@ SOURCE_LABEL = {
 
 ADVICE_TAIL = "服药期间忌生冷油腻；症状加重及时复诊。"
 
+# 开场白不是主诉。首句落在这些词上时不能直接抄进病历。
+_GREETINGS = frozenset({
+    "你好", "您好", "医生好", "医生你好", "医生您好", "在吗", "在么",
+    "hi", "hello", "哈喽", "喂", "谢谢",
+})
+_PUNCT = re.compile(r"[\s，,。.！!？?~～、；;：:]+")
+
 
 class EmrArgs(BaseModel):
-    """无参数：结论全部来自会话状态。"""
+    """主诉由 Agent 概括，其余字段全部来自会话状态。"""
+
+    chief_complaint: str | None = Field(
+        default=None,
+        description=(
+            "主诉，一句话：主要症状 + 病程，如「胃脘胀痛反复 3 个月，加重 1 周」。"
+            "要概括，不要照抄患者原话、不要把寒暄当主诉。留空则退回取第一条患者消息。"
+        ),
+    )
 
 
 def _first_user_text(state: AgentState) -> str:
@@ -49,6 +65,37 @@ def _first_user_text(state: AgentState) -> str:
             if text:
                 return text
     return ""
+
+
+def _looks_like_complaint(text: str) -> bool:
+    core = _PUNCT.sub("", text or "")
+    return len(core) >= 4 and core.lower() not in _GREETINGS
+
+
+def _complaint_fallback(state: AgentState, deps: Deps) -> str:
+    """没有主诉时的兜底：先用首句，首句是寒暄时退回用证据原子拼一句。
+
+    「你好」生成出来的主诉没有意义，而空着在病历上更糟；用已录入的前两个
+    原子名拼一句，至少与现病史同源。
+    """
+    first = _first_user_text(state)
+    if _looks_like_complaint(first):
+        return first[:60]
+    atoms = deps.repo.atoms()
+    names: list[str] = []
+    for atom_id in state["inference"].active_evidence():
+        record = atoms.get(atom_id)
+        if record:
+            names.append(str(record["name"]))
+        if len(names) == 2:
+            break
+    return "、".join(names)
+
+
+def _chief_complaint(state: AgentState, deps: Deps, given: str | None) -> str:
+    """主诉优先级：Agent 概括 > 首句（须像主诉）> 证据原子拼接。"""
+    text = (given or "").strip()
+    return text[:60] if text else _complaint_fallback(state, deps)
 
 
 def _present_illness(state: AgentState, deps: Deps) -> str:
@@ -149,7 +196,7 @@ def build(deps: Deps) -> ToolSpec:
         syndrome = _syndrome(deps, snapshot.top.syndrome_id)
         formula = result.primary[0]
         doc = EmrDocument(
-            chief_complaint=_first_user_text(state)[:60],
+            chief_complaint=_chief_complaint(state, deps, args.chief_complaint),
             present_illness=_present_illness(state, deps),
             diagnosis=_diagnosis_text(snapshot.top.name, syndrome),
             treatment_principle=str(syndrome.get("treatment_principle") or ""),

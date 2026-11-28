@@ -113,11 +113,13 @@ def build_graph(deps, llm, registry: dict[str, ToolSpec] | None = None, checkpoi
         ]
         model = llm.bind_tools(specs) if specs else llm
 
-        prompt = [
-            SystemMessage(content=SYSTEM_PROMPT),
-            SystemMessage(content=render_context(state["inference"], deps)),
-        ]
-        reply = call_model(model, prompt + list(state["messages"]), _writer())
+        # 上下文放消息列表末尾：SYSTEM_PROMPT 与历史消息构成稳定前缀，每次调用
+        # 只新增「工具结果 + 新快照」，provider 的 prefix cache 才能命中。
+        # 放在第 2 位时快照每次调用都变，从第 2 个 token 起前缀就分叉。
+        messages = [SystemMessage(content=SYSTEM_PROMPT)]
+        messages.extend(state["messages"])
+        messages.append(SystemMessage(content=render_context(state["inference"], deps)))
+        reply = call_model(model, messages, _writer())
         pending = [call.get("name", "") for call in (getattr(reply, "tool_calls", None) or [])]
         return {
             "messages": [reply],

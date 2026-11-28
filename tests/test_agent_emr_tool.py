@@ -74,6 +74,25 @@ def test_present_illness_lists_evidence_by_axis(fake_deps) -> None:
     assert "舌淡" in doc.present_illness
 
 
+def test_agent_supplied_complaint_wins(fake_deps) -> None:
+    """主诉由 Agent 概括：给了就用给的，不再抄第一句话。"""
+    spec = build(fake_deps)
+    args = spec.args_model(chief_complaint="胃脘隐痛反复半年，加重 3 天")
+    doc = spec.handler(_state(), args).update["emr"]
+
+    assert doc.chief_complaint == "胃脘隐痛反复半年，加重 3 天"
+
+
+def test_greeting_is_not_used_as_complaint(fake_deps) -> None:
+    """首句是寒暄时不能落成主诉，退回用证据原子拼一句。"""
+    state = _state()
+    state["messages"] = [HumanMessage("你好")]
+    spec = build(fake_deps)
+    doc = spec.handler(state, spec.args_model()).update["emr"]
+
+    assert doc.chief_complaint == "胃脘隐痛、舌淡"
+
+
 def test_requires_formulated_stage(fake_deps) -> None:
     spec = build(fake_deps)
     outcome = run_tool(spec, _state(stage=Stage.DIAGNOSED), spec.args_model())

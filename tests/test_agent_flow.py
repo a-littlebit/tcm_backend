@@ -11,7 +11,7 @@ import itertools
 import json
 import threading
 
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
 
 from tcm_agent.session import SessionStore
 from tcm_agent.state import STAGE_TOOLS
@@ -45,6 +45,20 @@ class FakeLLM:
             content="",
             tool_calls=[{"name": name, "args": args, "id": f"call_{next(_ids)}"}],
         )
+
+
+def _context(llm: "FakeLLM", turn: int = -1) -> str:
+    """某次调用的上下文快照。按类型取，不按位置取——它排在消息列表末尾。"""
+    systems = [m for m in llm.messages_seen[turn] if isinstance(m, SystemMessage)]
+    assert len(systems) == 2, "应有一条角色提示 + 一条上下文快照"
+    return systems[-1].content
+
+
+def _last_tool_payload(llm: "FakeLLM", turn: int = -1) -> dict:
+    """某次调用里最后一条工具结果的 JSON 信封。"""
+    tool_msgs = [m for m in llm.messages_seen[turn] if isinstance(m, ToolMessage)]
+    assert tool_msgs, "该次调用应带工具结果"
+    return json.loads(tool_msgs[-1].content)
 
 
 def tool(name: str, **args) -> tuple:
@@ -130,9 +144,28 @@ def test_prompt_injects_data_not_permissions(fake_deps) -> None:
     store = _store(fake_deps, llm)
     asyncio.run(run_turn(store.create("s1"), "胃隐隐作痛"))
 
-    system = llm.messages_seen[0][1].content
+    system = _context(llm, 0)
     assert "【当前状态】created" in system
     assert "本阶段" not in system and "可做" not in system
+    store.close()
+
+
+def test_context_sits_at_tail_for_prefix_cache(fake_deps) -> None:
+    """上下文快照必须排在消息列表末尾。
+
+    角色提示与历史消息构成稳定前缀，provider 的 prefix cache 才能命中；
+    放在第 2 位时快照每次调用都变，从第 2 个 token 起前缀就分叉。
+    """
+    llm = FakeLLM([say("好")])
+    store = _store(fake_deps, llm)
+    asyncio.run(run_turn(store.create("s1"), "胃隐隐作痛"))
+
+    messages = llm.messages_seen[0]
+    assert isinstance(messages[0], SystemMessage)
+    assert "医生助理" in messages[0].content          # 角色提示在最前，稳定
+    assert isinstance(messages[-1], SystemMessage)
+    assert "【当前状态】created" in messages[-1].content  # 快照在最后，每次重算
+    assert sum(1 for m in messages if isinstance(m, SystemMessage)) == 2
     store.close()
 
 
@@ -151,7 +184,7 @@ def test_context_reports_evidence_and_sufficiency(fake_deps) -> None:
     asyncio.run(run_turn(session, "完整描述"))
     asyncio.run(run_turn(session, "医生又问了一句"))
 
-    system = llm.messages_seen[-1][1].content
+    system = _context(llm)
     assert "【已选症状】胃脘隐痛（原文：胃隐隐作痛｜Agent提取）" in system
     assert "候选证型：" in system and "寒热错杂" in system
     assert "出方充分性：充分" in system
@@ -174,7 +207,7 @@ def test_unbound_tool_is_rejected_with_allowed_next(fake_deps) -> None:
     rejected = [e for e in _tool_results(events) if not e["ok"]]
 
     assert rejected and rejected[0]["summary"].startswith("recommend_formulas")
-    payload = json.loads(llm.messages_seen[-1][-1].content)
+    payload = _last_tool_payload(llm)
     assert payload["error"] == "step_not_ready"
     assert "add_symptoms" in payload["allowed_next"]
     assert session.snapshot().stage == Stage.NORMALIZED.value
@@ -196,7 +229,7 @@ def test_agent_cannot_remove_doctor_evidence(fake_deps) -> None:
     })
 
     events = asyncio.run(run_turn(session, "把胃痛去掉"))
-    payload = json.loads(llm.messages_seen[-1][-1].content)
+    payload = _last_tool_payload(llm)
 
     assert payload["error"] == "forbidden_doctor_evidence"
     assert payload["requires_confirmation"] is True
@@ -290,7 +323,7 @@ def test_reopen_rejected_once_formulated(fake_deps) -> None:
 
     asyncio.run(run_turn(session, "完整描述"))
 
-    payload = json.loads(llm.messages_seen[-1][-1].content)
+    payload = _last_tool_payload(llm)
     assert payload["error"] == "step_not_ready"
     assert "finish" in payload["allowed_next"]
     assert session.snapshot().stage == Stage.FORMULATED.value
@@ -326,7 +359,7 @@ def test_red_flag_halts_and_freezes(fake_deps, monkeypatch) -> None:
     assert view.stage == Stage.HALTED.value
     assert view.frozen is True
     assert view.diagnosis.red_flags and "消化道出血" in view.diagnosis.red_flags[0]
-    payload = json.loads(llm.messages_seen[-1][-1].content)
+    payload = _last_tool_payload(llm)
     assert payload["error"] == "session_frozen"
     assert payload["allowed_next"] == []
     store.close()

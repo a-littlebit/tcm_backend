@@ -8,15 +8,20 @@ from __future__ import annotations
 
 from tcm_inference.domain.evidence import PSEUDO_ATOM_ID, Evidence
 from tcm_inference.domain.state import InferenceState, Stage
-from tcm_inference.steps import diagnose, formulas, ingest, normalize
+from tcm_inference.steps import diagnose, formulas, ingest
 from tcm_inference.steps.base import StepNotReady, symptom_hits
 
 FULL_TEXT = "胃脘隐痛喜温喜按，口苦，食欲不振，大便溏薄，舌淡苔白，脉沉弱"
+FULL_ATOMS = ("L1-S001", "L1-S002", "L1-S003", "L1-S004", "L1-S005",
+              "L1-T001", "L1-T002", "L1-T003")
 
 
 def _diagnosed(deps) -> InferenceState:
     s = ingest.text(InferenceState.new("s"), FULL_TEXT, deps)
-    s = normalize.run(s, deps)
+    for atom_id in FULL_ATOMS:
+        s = s.with_evidence(
+            Evidence(atom_id=atom_id, source="text", confidence=1.0)
+        )
     return diagnose.run(s, deps)
 
 
@@ -52,11 +57,16 @@ def test_removed_evidence_lowers_confirmed_count(fake_deps) -> None:
     assert after == before - 1
 
 
-def test_normalize_does_not_resurrect_removed_evidence(fake_deps) -> None:
+def test_removed_evidence_is_not_revived_by_same_atom_write(fake_deps) -> None:
+    """撤回后再写同一条，只有显式写入能复活它；追加文本不会。
+
+    文本→原子的映射已交给 Agent，程序侧不再有「重新匹配把删掉的症状捞回来」
+    这条路，所以这里只锁状态层语义：撤回是留痕，不是删除。
+    """
     state = _diagnosed(fake_deps)
     out = _removed(state, "L1-S004")
 
-    again = normalize.run(out, fake_deps)
+    again = ingest.text(out, "食欲不振", fake_deps)
 
     assert again.evidence["L1-S004"].status == "removed_by_agent"
     assert "L1-S004" not in again.active_ids()

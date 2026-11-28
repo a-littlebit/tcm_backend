@@ -19,7 +19,6 @@ from .steps import diagnose as diagnose_step
 from .steps import followup as followup_step
 from .steps import formulas as formulas_step
 from .steps import ingest as ingest_step
-from .steps import normalize as normalize_step
 from .steps import redflag as redflag_step
 from .steps.base import Deps
 
@@ -67,9 +66,13 @@ class InferenceService:
     # ---- 输入 ----
 
     def submit_text(self, state: InferenceState, text: str) -> InferenceState:
-        """追加自由文本并归一；文本为空由 ingest 抛 ``empty_text``。"""
-        state = ingest_step.text(state, text, self.deps)
-        return normalize_step.run(state, self.deps)
+        """追加自由文本。
+
+        **只留痕，不抽原子**：文本到原子的映射属于 Agent 的职责
+        （``recall_atoms`` + ``add_symptoms``）。程序侧不做分句、否定识别与词表匹配——
+        这些在真实多轮对话里不成立，且会把模型的判断挤掉。
+        """
+        return ingest_step.text(state, text, self.deps)
 
     def submit_clicked(self, state: InferenceState, ids: list[str]) -> InferenceState:
         return ingest_step.clicked(state, ids, self.deps)
@@ -101,11 +104,10 @@ class InferenceService:
     # ---- 回放 ----
 
     def run_case(self, case: dict[str, Any]) -> InferenceState:
-        """按原型的单轮链路回放一例：文本/点选/多模态 -> 辨证 -> 出方。
+        """按原型的单轮链路回放一例：文本/原子/点选/多模态 -> 辨证 -> 出方。
 
-        不跑 LLM 与古籍：二者被证明不改变 top1/tier，回放只需要确定性链路。
-        没有任何原子证据时与原型一致地停在归一阶段，不强行辨证。
-        出方闸门只影响方剂，证据不足会转追问而不是抛错，不影响辨证指标。
+        ``atoms`` 是文本抽取后的固定结果（离线冻结在 case 里），不是运行时解析——
+        文本到原子的映射由 Agent 负责，回放只需要确定性输入。
         """
         case_id = case.get("case_id") or case.get("id")
         state = self.new_session(str(case_id or ""), case_id=case_id)
@@ -113,6 +115,13 @@ class InferenceService:
         text = (case.get("text") or "").strip()
         if text:
             state = self.submit_text(state, text)
+
+        for item in case.get("atoms") or []:
+            atom_id = item.get("id") if isinstance(item, dict) else item
+            confidence = item.get("confidence", 1.0) if isinstance(item, dict) else 1.0
+            state = state.with_evidence(
+                Evidence(atom_id=str(atom_id), source="text", confidence=float(confidence))
+            )
 
         clicked = list(case.get("clicked") or [])
         if clicked:

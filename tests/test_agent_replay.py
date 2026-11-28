@@ -24,7 +24,6 @@ from tcm_inference.domain.evidence import Evidence
 from tcm_inference.graph.memory import InMemoryRepository
 from tcm_inference.service import InferenceService
 from tcm_inference.steps.base import Deps
-from tcm_inference.text.matcher import from_text
 
 CASES = Path(__file__).parent / "fixtures" / "gold_cases.jsonl"
 DEFAULT_BUNDLE = Path("D:/workspace/src/tcm/dist/bundle-2026.11.23.1")
@@ -82,7 +81,8 @@ def _run_case(case: dict, repo) -> tuple[dict, dict]:
     deps = Deps(repo=repo)
     direct = InferenceService(repo).run_case(case)
 
-    atom_ids = [h.atom_id for h in from_text(case.get("text") or "", repo)]
+    # 文本→原子的结果已离线冻结在 case 里（运行期不再做词法解析）
+    atom_ids = [a["id"] for a in case.get("atoms") or []]
     llm = OracleLLM(atom_ids)
     store = SessionStore(deps, llm)
     session = store.create(str(case["id"]))

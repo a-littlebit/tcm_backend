@@ -9,29 +9,40 @@ import pytest
 
 from tcm_inference.domain.evidence import Evidence
 from tcm_inference.domain.state import InferenceState, Stage
-from tcm_inference.steps import ancient, diagnose, formulas, ingest, normalize
+from tcm_inference.steps import ancient, diagnose, formulas, ingest
 from tcm_inference.steps.base import StepNotReady
 
 FULL_TEXT = "胃脘隐痛喜温喜按，口苦，食欲不振，大便溏薄，舌淡苔白，脉沉弱"
+# 文本到原子的映射由 Agent 负责；流程测试直接给定原子集合。
+FULL_ATOMS = ("L1-S001", "L1-S002", "L1-S003", "L1-S004", "L1-S005",
+              "L1-T001", "L1-T002", "L1-T003")
 # 单条主诉：只命中「胃脘隐痛」「喜温喜按」两个原子，不足以支撑出方。
-SPARSE_TEXT = "胃脘隐痛喜温喜按"
+SPARSE_ATOMS = ("L1-S001", "L1-S002")
 
 
-def _diagnosed(deps, text: str = FULL_TEXT) -> InferenceState:
-    s = ingest.text(InferenceState.new("s"), text, deps)
-    s = normalize.run(s, deps)
+def _with_atoms(state: InferenceState, atoms=FULL_ATOMS) -> InferenceState:
+    for atom_id in atoms:
+        state = state.with_evidence(
+            Evidence(atom_id=atom_id, source="text", confidence=1.0)
+        )
+    return state
+
+
+def _diagnosed(deps, atoms=FULL_ATOMS) -> InferenceState:
+    s = ingest.text(InferenceState.new("s"), FULL_TEXT, deps)
+    s = _with_atoms(s, atoms)
     return diagnose.run(s, deps)
 
 
-def _formulated(deps, text: str = FULL_TEXT) -> InferenceState:
-    return formulas.run(_diagnosed(deps, text), deps)
+def _formulated(deps, atoms=FULL_ATOMS) -> InferenceState:
+    return formulas.run(_diagnosed(deps, atoms), deps)
 
 
-def test_ingest_then_normalize_then_diagnose(fake_deps):
+def test_ingest_then_diagnose(fake_deps):
     s = ingest.text(InferenceState.new("s"), FULL_TEXT, fake_deps)
     assert s.text == FULL_TEXT
 
-    s = normalize.run(s, fake_deps)
+    s = _with_atoms(s, FULL_ATOMS)
     assert s.stage == Stage.NORMALIZED
     assert {"L1-S001", "L1-S002", "L1-T001"} <= set(s.evidence)
     assert all(e.source == "text" for e in s.evidence.values())
@@ -79,7 +90,7 @@ def test_evidence_change_invalidates_formulas(fake_deps):
 
 
 def test_insufficient_gate_blocks_formula(fake_deps):
-    s = _formulated(fake_deps, SPARSE_TEXT)
+    s = _formulated(fake_deps, SPARSE_ATOMS)
     assert s.stage == Stage.AWAITING_FOLLOWUP
     assert s.formulas is not None
     assert s.formulas.insufficient is True

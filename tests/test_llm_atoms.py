@@ -10,7 +10,6 @@ from tcm_inference.domain.evidence import Evidence
 from tcm_inference.domain.state import InferenceState
 from tcm_inference.llm.atoms import AtomItem, AtomSelection, select_atoms
 from tcm_inference.llm.chat import LLMUnavailable
-from tcm_inference.steps import normalize
 
 NAMES = ["胃脘痞满", "口苦", "嗳气", "反酸"]
 
@@ -78,42 +77,3 @@ def test_llm_failure_returns_skip() -> None:
 
     assert hits == []
     assert status == "skip:LLMUnavailable"
-
-
-def test_normalize_replaces_text_symptoms_and_keeps_other_sources(fake_deps) -> None:
-    deps = replace(
-        fake_deps,
-        llm=FakeChat(AtomSelection(atoms=[
-            AtomItem(name="脘腹痞满", confidence=0.92),
-        ])),
-    )
-    state = InferenceState.new("s").model_copy(update={
-        "text": "脘腹痞满，口苦，舌淡苔白",
-        "evidence": {
-            "L1-S002": Evidence(atom_id="L1-S002", source="click", confidence=1.0),
-            "L1-S003": Evidence(atom_id="L1-S003", source="doctor", confidence=1.0),
-        },
-    })
-
-    out = normalize.run(state, deps)
-
-    # LLM 只选了脘腹痞满：文本来源的口苦被替换掉，医生证据保留
-    assert "L1-S007" in out.evidence
-    assert out.evidence["L1-S007"].source == "text"
-    assert out.evidence["L1-S003"].source == "doctor"
-    assert out.evidence["L1-S002"].source == "click"
-    # 文本里的舌象不归 LLM 管，必须保留
-    assert "L1-T001" in out.evidence
-    assert out.audit[-1].reason == "llm_atoms"
-    assert out.audit[-1].detail == "ok:1"
-
-
-def test_normalize_falls_back_to_rules_when_llm_fails(fake_deps) -> None:
-    deps = replace(fake_deps, llm=FakeChat(LLMUnavailable("boom")))
-    state = InferenceState.new("s").model_copy(update={"text": "脘腹痞满，口苦"})
-
-    out = normalize.run(state, deps)
-
-    assert {"L1-S007", "L1-S003"} <= set(out.evidence)
-    assert out.audit[-1].reason == "llm_atoms"
-    assert out.audit[-1].detail.startswith("skip:")

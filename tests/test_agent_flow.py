@@ -15,6 +15,7 @@ from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
 
 from tcm_agent.session import SessionStore
 from tcm_agent.state import STAGE_TOOLS
+from tcm_agent.tools import build_registry
 from tcm_inference.domain.evidence import Evidence
 from tcm_inference.domain.state import Stage
 
@@ -134,7 +135,10 @@ def test_tools_are_bound_by_stage(fake_deps) -> None:
 
     asyncio.run(run_turn(session, "胃隐隐作痛，喜温喜按"))
 
-    assert llm.bound[0] == list(STAGE_TOOLS[Stage.CREATED])
+    assert llm.bound[0] == [
+        name for name in STAGE_TOOLS[Stage.CREATED]
+        if name in build_registry(fake_deps)
+    ]
     assert set(llm.bound[-1]) <= set(STAGE_TOOLS[Stage.AWAITING_FOLLOWUP])
     store.close()
 

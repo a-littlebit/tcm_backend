@@ -60,7 +60,6 @@ ALLOWED_MSGPACK_MODULES = [
     ("tcm_inference.steps.base", "FormulaItem"),
     ("tcm_inference.retrieval.ancient", "AncientEvidence"),
     ("tcm_inference.retrieval.ancient", "AncientHit"),
-    ("tcm_inference.llm.fusion", "Verdict"),
 ]
 
 # 一轮对话的图步数上限：agent/tools 每次往返算 2 步。

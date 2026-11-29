@@ -48,19 +48,6 @@ class FinishArgs(BaseModel):
     summary: str | None = Field(default=None, description="留给下一次复诊的一句话小结")
 
 
-def atom_quotes(state: InferenceState) -> list[str]:
-    """仲裁输入：当前有效证据的原始表述，去重后交给仲裁 LLM。
-
-    不用整段对话——原话里没有寒暄与追问的上下文噪声，也不随轮次增长稀释判断。
-    """
-    quotes: list[str] = []
-    for ev in state.active_evidence().values():
-        if ev.raw:
-            quotes.append(ev.raw)
-    quotes.extend(state.mention_texts())
-    return list(dict.fromkeys(q.strip() for q in quotes if q and q.strip()))
-
-
 def _ancient_item(hit) -> dict:
     return {
         "name": hit.name,

@@ -128,10 +128,9 @@ def run(state: InferenceState, deps: Deps) -> InferenceState:
         report: SafetyReport = check_formula(
             formula,
             deps.repo,
+            profile=state.profile,
             active_atoms=active_atoms,
             syndrome_id=top.syndrome_id,
-            syndrome_name=top.name,
-            raw_text=state.text,
         )
         item = FormulaItem.from_guideline(formula, report)
         if report.action == "block":

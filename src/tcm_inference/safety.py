@@ -202,35 +202,38 @@ def _check_toxicity(
 # ---- 症状 / 证型禁忌 ----
 
 
+_KNOWN_TRIGGERS = frozenset({"symptom", "syndrome", "profile"})
+
+
 def _triggered(
     rule: dict,
     profile: PatientProfile,
     active_atoms: set[str],
     syndrome_id: str,
-    syndrome_name: str,
-    raw_text: str,
 ) -> bool:
+    """禁忌触发：只吃「已录入原子 + 证型 id + 患者档案」。
+
+    不看患者对话原文——文本到原子的判断归 Agent，这里只做集合与字段判断。
+    """
     ttype = rule["trigger_type"]
-    blob = " ".join(profile.conditions) + " " + raw_text
 
     if ttype == "symptom":
-        if set(rule.get("l1_ids") or []) & active_atoms:
-            return True
-        # L1 无法覆盖的状态（如月经过多）可由既往史/文本直接触发
-        return any(k in blob for k in rule["normalized"])
+        return bool(set(rule.get("l1_ids") or []) & active_atoms)
+
     if ttype == "syndrome":
-        if syndrome_id and syndrome_id in (rule.get("syndrome_ids") or []):
+        return bool(syndrome_id and syndrome_id in (rule.get("syndrome_ids") or []))
+
+    if ttype == "profile":
+        keywords = " ".join(rule.get("normalized") or [])
+        if any(k in " ".join(profile.conditions) for k in rule.get("normalized") or []):
             return True
-        return any(k in syndrome_name for k in rule["raw_symptoms"])
-    if ttype == "demographic":
-        for key in rule["normalized"]:
-            for kw, attr in _DEMO_KEYS.items():
-                # 部分匹配：»哺乳期« 应命中 »哺乳«，»月经期« 应命中 »月经«
-                if (kw in key or key in kw) and getattr(profile, attr):
-                    return True
-        return False
-    if ttype == "history":
-        return any(k in blob for k in rule["normalized"])
+        # 妊娠/哺乳/经期没有独立的档案列，靠 normalized 关键词与布尔位对应
+        return any(
+            getattr(profile, attr)
+            for kw, attr in _DEMO_KEYS.items()
+            if kw in keywords
+        )
+
     return False
 
 
@@ -240,8 +243,6 @@ def _check_symptom_taboo(
     profile: PatientProfile,
     active_atoms: set[str],
     syndrome_id: str,
-    syndrome_name: str,
-    raw_text: str,
 ) -> list[tuple[str, str]]:
     # TB-11（妊娠）由 pregnancy 的独立禁用/慎用清单取代，跳过以免重复报告
     superseded = {"TB-11"}
@@ -250,9 +251,14 @@ def _check_symptom_taboo(
     for rule in rules:
         if rule["id"] in superseded:
             continue
-        if not _triggered(
-            rule, profile, active_atoms, syndrome_id, syndrome_name, raw_text
-        ):
+        ttype = rule["trigger_type"]
+        if ttype not in _KNOWN_TRIGGERS:
+            # 静默不触发最难排查：发布包与代码不同步时，这条是唯一线索
+            findings.append((
+                "warn", f"{rule['id']} 的 trigger_type={ttype} 未识别，已跳过"
+            ))
+            continue
+        if not _triggered(rule, profile, active_atoms, syndrome_id):
             continue
         hit = _herbs_in(repo, formula, rule["herbs"])
         if not hit:
@@ -341,8 +347,6 @@ def check_formula(
     profile: PatientProfile | None = None,
     active_atoms: set[str] | None = None,
     syndrome_id: str = "",
-    syndrome_name: str = "",
-    raw_text: str = "",
 ) -> SafetyReport:
     """四道检查合并结论：任一 block 即不出方，downgrade 则切备选方。"""
     profile = profile or PatientProfile()
@@ -360,7 +364,7 @@ def check_formula(
     findings += _check_profile(repo, formula, profile)
     findings += _check_toxicity(repo, formula, records)
     findings += _check_symptom_taboo(
-        repo, formula, profile, active_atoms, syndrome_id, syndrome_name, raw_text
+        repo, formula, profile, active_atoms, syndrome_id
     )
 
     if any(level == "block" for level, _ in findings):

@@ -44,7 +44,7 @@ normalized ──► diagnose ──► diagnosed ──► followup ──► a
                     │                                      │
                     │                                      ├─ formulas（证据充分）
                     │                                      ▼
-                    │                                  formulated ──► ancient（佐证）
+                    │                                  formulated
                     │
                     └─ 无 top / 证据不足 ──► followup 只出问题，不出方
 ```
@@ -56,10 +56,14 @@ normalized ──► diagnose ──► diagnosed ──► followup ──► a
 | diagnose | 有 evidence | 候选、档位、分数、缺失项 | 无证据 `no_evidence` |
 | followup | 已辨证 | 按信息增益排序的问题 | 无辨证 `no_diagnosis` |
 | formulas | 有 `top` | 首选/备选/拦截 + 安全原因 | 证据不足转追问，不抛错 |
-| ancient | 有可用方 | 映射方 + 语义补位 + verdict | 检索/判定失败只降级佐证，不推翻前方 |
+| ancient | 已辨证 | 相似候选方（`merged`）+ 累积 `ancient_seen` | 检索失败只降级佐证，不推翻辨证与出方 |
 
-`HALTED` / `COMPLETED` 预留给安全中断与上层 finalize；当前 CLI 链路在
-`formulated` 后追加古籍佐证即返回。
+`HALTED` / `COMPLETED` 预留给安全中断与上层 finalize。
+
+古籍不再由出方自动触发：`search_ancient` 在 `diagnosed` 与 `formulated` 都可用，
+只做相似检索；采用哪几首由 Agent 调 `recommend_ancient` 决定，写进
+`ancient_selected` 供面板展示（未选择时面板为空）。检索结果同时累积进
+`ancient_seen`，用于校验「只能从本会话检索过的方里选」。
 
 ### 失效规则
 

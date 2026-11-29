@@ -28,7 +28,9 @@ def test_satisfies_protocol(repo):
 
 
 def test_bundle_version(repo):
-    assert repo.bundle_version() == "2026.11.23.1"
+    import os
+
+    assert repo.bundle_version() == os.environ["TCM_BUNDLE_DIR"].rstrip("/").split("-", 1)[1]
 
 
 def test_atoms_count(repo):

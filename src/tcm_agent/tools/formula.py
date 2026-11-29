@@ -1,7 +1,8 @@
-"""``recommend_formulas`` / ``search_ancient`` / ``finish``：出方、佐证、收尾。
+"""``recommend_formulas`` / ``search_ancient`` / ``recommend_ancient`` / ``finish``。
 
-出方沿用后端的三段链路（指南方 → 安全校验 → 映射典籍方），Agent 不参与
-选择，也不允许在闸门没通过时硬出方。``search_ancient`` 只增佐证、不改阶段。
+出方只跑「指南方 → 安全校验」，闸门没过不允许硬出方。典籍拆成两步：
+``search_ancient`` 只做相似检索（不改结论与阶段），``recommend_ancient`` 由
+Agent 决定采用哪几首，写进 ``ancient_selected`` 供面板展示。
 """
 
 from __future__ import annotations
@@ -75,24 +76,6 @@ def _formula_view(state: InferenceState) -> dict:
         "insufficient": result.insufficient,
         "can_prescribe": state.stage == Stage.FORMULATED and bool(result.primary),
     }
-
-
-def _ancient_view(state: InferenceState, limit: int = 8) -> list[dict]:
-    evidence = state.ancient
-    merged = list(getattr(evidence, "merged", ()) or ())
-    verdicts = {name: verdict for name, verdict in getattr(evidence, "verdicts", ()) or ()}
-    out = []
-    for hit in merged[:limit]:
-        verdict = verdicts.get(hit.name)
-        out.append({
-            "name": hit.name,
-            "source": hit.source,
-            "function": hit.function,
-            "direction": getattr(verdict, "direction", "unknown"),
-            "relevance": getattr(verdict, "relevance", ""),
-            "reasons": list(hit.reasons)[:3],
-        })
-    return out
 
 
 def build_recommend(service, deps) -> ToolSpec:

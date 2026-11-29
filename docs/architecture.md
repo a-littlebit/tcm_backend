@@ -8,24 +8,28 @@
 `bootstrap` 把三件事串起来，顺序固定：
 
 ```
-bundle/ ──► etl.import_graph ──► Neo4j（结构 + 8 份 Meta）
+bundle/ ──► etl.import_graph ──► Neo4j（结构 + TCM_Meta: bundle_version）
         ──► etl.build_vectors ──► artifacts/vectors.npy + vectors.manifest.json
-        ──► etl.verify        ──► 计数 / 样例查询对账
+        ──► etl.verify        ──► 计数 / 知识类型非空 / 样例查询对账
 ```
 
 | 步骤 | 输入 | 产物 | 幂等条件 |
 |---|---|---|---|
-| `import_graph` | 发布包 | `TCM_*` 节点与关系、`TCM_Meta` | 图中 `bundle_version` 与包一致 |
+| `import_graph` | 发布包 | `TCM_*` 节点与关系、`TCM_Meta`（仅版本号） | 图中 `bundle_version` 与包一致 |
 | `build_vectors` | `corpus/corpus.jsonl` + ONNX bge | `vectors.npy`、`vectors.manifest.json` | 清单的 `bundle_version` + `corpus_sha256` 都一致 |
-| `verify` | 图 + manifest | 退出码 / 计数 | 原子与证型计数一致 |
+| `verify` | 图 + manifest | 退出码 / 计数 / `unresolved_forbidden` | 原子与证型计数一致，六类知识结构非空 |
 
 要点：
 
 - **知识只有一份来源**：结构、词表、判据、治法都来自发布包；运行期不再读 `knowledge/*.json`。
-- **Meta 是 8 份 blob**：`l1`、`syndromes`、`safety`、`herbs`、`expansions`、`patterns`、
-  `function_map`、`treatment_lexemes`。启动一次读回内存建索引，避免把 808 个词条拆成
-  节点后产生几千次跳转（2C2G 不划算）。
-- **版本最后写**：导图先清空 `TCM_` 子图、再写节点/边，最后写 `bundle_version`。
+- **Meta 只剩版本号，知识由图提供**：`l1` / `syndromes` / `safety` / `herbs` 四份 payload
+  已删除。原子、证型、指方落在节点上（嵌套结构存 JSON 文本，读取时逐字段还原），
+  禁忌规则 / 红线 / 原子组落在节点与边，药材的妊娠分级与炮制要求是 `TCM_Herb` 属性。
+  启动只读一条 `bundle_version`，其余按需查询，不再有「图里一份、Meta 里一份」的两份真相。
+- **已知缺口：未解析禁药**。症状禁忌规则共 175 条「规则×药材」条目，其中 27 条指向
+  21 个不在药材表里的名字，建不出 `TCM_FORBIDS` 边，这些禁药条目永远不会触发。
+  `verify` 会打印 `unresolved_forbidden`（当前 27）让它可见，但不判失败——不进图不假装支持。
+- **版本最后写**：导图先清空整库（节点/关系/约束/索引）、再建约束、写节点/边，最后写 `bundle_version`。
   中途失败不会留下“已导入”的假象。
 - **古籍不再随包带索引**：`index/ancient_index.json` 已废弃（证型级粗排先验阈值未校准，
   与指南指方重复）。古籍只剩在线向量召回一路，`artifacts/vectors.npy` + `artifacts/formulas.jsonl`

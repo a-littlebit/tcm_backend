@@ -219,10 +219,11 @@ def import_bundle(bundle: Bundle, settings: Settings) -> dict:
         if db.bundle_version() == bundle.version:
             return db.counts()
 
+        # 顺序不能反：_clear 会删掉所有约束与索引，约束必须在清库之后建，
+        # 否则下面的 MERGE 没有索引可走，会退化成按标签全表扫描。
+        _clear(db)
         for query in CONSTRAINTS:
             db.run(query)
-
-        _clear(db)
 
         snap = build(bundle)
 

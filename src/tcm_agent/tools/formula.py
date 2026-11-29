@@ -29,7 +29,8 @@ class RecommendArgs(BaseModel):
 
 
 class SearchAncientArgs(BaseModel):
-    keywords: str = Field(description="检索关键词，如「痞满 胀满 寒热错杂」")
+    keywords: str = Field(description="检索关键词，多个词用空格分隔，如「痞满 胀满 寒热错杂」")
+    top_k: int = Field(default=8, ge=1, le=20, description="返回候选数上限")
 
 
 class FinishArgs(BaseModel):
@@ -47,6 +48,16 @@ def atom_quotes(state: InferenceState) -> list[str]:
             quotes.append(ev.raw)
     quotes.extend(state.mention_texts())
     return list(dict.fromkeys(q.strip() for q in quotes if q and q.strip()))
+
+
+def _ancient_item(hit) -> dict:
+    return {
+        "name": hit.name,
+        "source": hit.source,
+        "function": hit.function,
+        "composition_raw": hit.composition[0] if hit.composition else "",
+        "usage": hit.usage,
+    }
 
 
 def _formula_view(state: InferenceState) -> dict:
@@ -136,27 +147,26 @@ def build_recommend(service, deps) -> ToolSpec:
 def build_search_ancient(service, deps) -> ToolSpec:
     def handler(state: AgentState, args: SearchAncientArgs) -> ToolOutcome:
         require_tools(state, "search_ancient")
-        require_stage(state, Stage.FORMULATED)
+        require_stage(state, Stage.DIAGNOSED, Stage.FORMULATED)
 
         keywords = (args.keywords or "").strip()
         if not keywords:
             raise ToolError("empty_query", "检索需要关键词")
 
         current = state["inference"]
-        after = service.run_ancient(
-            current, query_text=keywords, quotes=atom_quotes(current) or None
-        )
-        items = _ancient_view(after)
+        after = service.run_ancient(current, query_text=keywords)
+        merged = list(getattr(after.ancient, "merged", ()) or ())
+        items = [_ancient_item(hit) for hit in merged[: args.top_k]]
         note = (
-            "未接入古籍检索器，本次没有新增佐证（不影响辨证与出方）"
+            "未接入古籍检索器，本次没有新增候选（不影响辨证与出方）"
             if after.ancient is None
-            else "direction=opposite 只能作为反向参考，不能进首选"
+            else "相似检索结果，未做专业判定；要采用请调 recommend_ancient"
         )
         outcome = success(
             after,
-            f"{len(items)} 首佐证方" if items else "没有检索到佐证方",
+            f"{len(items)} 首候选" if items else "没有检索到候选",
             stage=after.stage.value,
-            ancient=items,
+            candidates=items,
             note=note,
         )
         return ToolOutcome(

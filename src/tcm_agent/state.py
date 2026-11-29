@@ -40,6 +40,7 @@ STAGE_TOOLS: dict[Stage, tuple[str, ...]] = {
         "diagnose",
         "reopen_diagnosis",
         "recommend_formulas",
+        "search_ancient",
     ),
     Stage.FORMULATED: ("search_ancient", "finish", "generate_emr"),
     Stage.HALTED: (),

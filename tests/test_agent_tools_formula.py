@@ -42,3 +42,46 @@ def test_recommend_formulas_does_not_touch_ancient(fake_deps) -> None:
     assert "ancient" not in payload["data"]
     assert "search_ancient" in payload["data"]["note"]
     assert out.update["inference"].ancient is None
+
+
+class _FakeAncient:
+    def __init__(self, names):
+        self.names = names
+
+    def retrieve(self, **kwargs):
+        from tcm_inference.retrieval.ancient import AncientEvidence, AncientHit
+        hits = tuple(
+            AncientHit(name=n, source="《伤寒论》", function="和胃", usage="水煎服",
+                       composition=("半夏 10g",))
+            for n in self.names
+        )
+        return AncientEvidence(semantic=hits, merged=hits, status="ok")
+
+
+@pytest.fixture
+def ancient_deps(fake_repo):
+    from tcm_inference.steps.base import Deps
+    return Deps(repo=fake_repo, ancient=_FakeAncient(["方-甲", "方-乙", "方-丙"]))
+
+
+def test_search_ancient_works_before_formulas(ancient_deps) -> None:
+    registry = build_registry(ancient_deps)
+    out = run_tool(registry["search_ancient"], _diagnosed(), registry["search_ancient"].args_model(keywords="痞满"))
+
+    payload = json.loads(out.message)
+    assert out.ok, payload
+    names = [row["name"] for row in payload["data"]["candidates"]]
+    assert names == ["方-甲", "方-乙", "方-丙"]
+    assert set(payload["data"]["candidates"][0]) == {
+        "name", "source", "function", "composition_raw", "usage"
+    }
+
+
+def test_search_ancient_respects_top_k(ancient_deps) -> None:
+    registry = build_registry(ancient_deps)
+    out = run_tool(
+        registry["search_ancient"], _diagnosed(),
+        registry["search_ancient"].args_model(keywords="痞满", top_k=2),
+    )
+    payload = json.loads(out.message)
+    assert [row["name"] for row in payload["data"]["candidates"]] == ["方-甲", "方-乙"]

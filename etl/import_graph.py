@@ -168,6 +168,10 @@ class _Db:
             rec = s.run(query).single()
         return rec[key] if rec else 0
 
+    def names(self, query: str) -> list[str]:
+        with self._driver.session() as s:
+            return [rec["name"] for rec in s.run(query)]
+
     def counts(self) -> dict:
         return {name: self.scalar(q) for name, q in COUNT_QUERIES.items()}
 
@@ -184,13 +188,32 @@ class _Db:
 
 
 def _clear(db: _Db) -> None:
-    where = "MATCH (n) WHERE any(l IN labels(n) WHERE l STARTS WITH 'TCM_')"
-    while db.scalar(f"{where} RETURN count(n) AS c"):
-        db.run(f"{where} WITH n LIMIT 10000 DETACH DELETE n")
+    """清空整库：节点、关系、约束、索引。
+
+    这台 Neo4j 只服务推理（镜像里也只该有一套图谱）。不做「按标签域清」：库里
+    同时躺两套图谱时，浏览器里分不清谁是谁，镜像也会多带一份无关数据。整库清空
+    的代价是「这个库不能跟别的项目共用」，这是明确的取舍。
+    """
+    while db.scalar("MATCH (n) RETURN count(n) AS c"):
+        db.run("MATCH (n) WITH n LIMIT 10000 DETACH DELETE n")
+
+    # 先约束后索引：删约束会连带删掉它背后的索引，顺序反了会报「索引不存在」。
+    for name in _schema_names(db, "SHOW CONSTRAINTS", "CALL db.constraints()"):
+        db.run(f"DROP CONSTRAINT `{name}` IF EXISTS")
+    for name in _schema_names(db, "SHOW INDEXES", "CALL db.indexes()"):
+        db.run(f"DROP INDEX `{name}` IF EXISTS")
+
+
+def _schema_names(db: _Db, show: str, call: str) -> list[str]:
+    """Neo4j 5 用 ``SHOW …``，4.2 只有 ``CALL db.…()``；两边列名都是 ``name``。"""
+    try:
+        return db.names(f"{show} YIELD name RETURN name")
+    except Exception:  # noqa: BLE001  4.2 不认 SHOW，退回过程调用
+        return db.names(f"{call} YIELD name RETURN name")
 
 
 def import_bundle(bundle: Bundle, settings: Settings) -> dict:
-    """清空 TCM_ 子图后重建；同 bundle_version 直接返回当前计数（幂等）。"""
+    """清空整库（节点/关系/约束/索引）后重建；同 bundle_version 直接返回当前计数。"""
     db = _Db(settings)
     try:
         if db.bundle_version() == bundle.version:

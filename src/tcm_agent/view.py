@@ -83,8 +83,8 @@ class AncientView(BaseModel):
     name: str
     source: str = ""
     function: str = ""
-    direction: str = "unknown"
-    reasons: list[str] = []
+    composition_raw: str = ""
+    usage: str = ""
 
 
 class SessionView(BaseModel):
@@ -254,20 +254,16 @@ def _formulas(state: AgentState) -> FormulaView:
 
 
 def _ancient(state: AgentState) -> list[AncientView]:
-    evidence = state["inference"].ancient
-    merged = list(getattr(evidence, "merged", ()) or ())
-    verdicts = {
-        name: verdict for name, verdict in getattr(evidence, "verdicts", ()) or ()
-    }
+    picked = list(getattr(state["inference"], "ancient_selected", ()) or ())
     return [
         AncientView(
             name=hit.name,
             source=hit.source,
             function=hit.function,
-            direction=str(getattr(verdicts.get(hit.name), "direction", "unknown")),
-            reasons=list(hit.reasons)[:3],
+            composition_raw=hit.composition[0] if hit.composition else "",
+            usage=hit.usage,
         )
-        for hit in merged[:15]
+        for hit in picked
     ]
 
 

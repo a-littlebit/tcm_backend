@@ -13,16 +13,8 @@ from typing import Protocol, runtime_checkable
 class KnowledgeRepository(Protocol):
     """只读知识仓储。所有方法都应是纯查询，不产生副作用。"""
 
-    def meta(self, key: str) -> dict:
-        """返回某份 ``TCM_Meta`` 的解析结果（原始知识文档）。"""
-        ...
-
     def bundle_version(self) -> str:
         """发布包版本，形如 ``2026.11.23.1``。"""
-        ...
-
-    def l1(self) -> dict:
-        """L1 原子表原始文档（``symptoms`` 列表在 ``l1()["symptoms"]``）。"""
         ...
 
     def syndromes(self) -> list[dict]:
@@ -41,24 +33,31 @@ class KnowledgeRepository(Protocol):
         """按 ``L1-Sxxx`` 取原子；不存在抛 ``KeyError``。"""
         ...
 
+    def atom_groups(self) -> dict[str, list[str]]:
+        """``组名 -> atom_id 列表``（判据里引用整组症状时的别名表）。"""
+        ...
+
+    def red_flags(self) -> list[dict]:
+        """红旗规则列表。"""
+        ...
+
     def formulas_for(self, syndrome_id: str) -> list[dict]:
-        """该证型的指南方（``type == "汤剂"``），来自 syndromes payload。"""
+        """该证型的指南方（``type == "汤剂"``）。"""
         ...
 
-    def herbs(self) -> dict:
-        """药材文档（``herbs`` 列表在 ``herbs()["herbs"]``）。"""
-        ...
+    def herb_records(self, names: list[str]) -> dict[str, dict]:
+        """按方中书写名批量取药材记录（含别名解析）。
 
-    def safety(self) -> dict:
-        """安全规则文档。"""
-        ...
-
-    def modifier_atoms(self) -> list[str]:
-        """修饰类原子的 atom_id（诱因/时间/频次/程度/性质的变体表述）。
-
-        导入时已压成原子上的 ``modifier`` 布尔属性：正则本身没有匹配方，
-        运行期只需要「哪些原子是修饰语」这一件事。
+        返回 ``{原始名: record}``；未收录的名字不出现在结果里。
         """
+        ...
+
+    def incompatible_pairs(self, herb_names: list[str]) -> list[dict]:
+        """方内两两之间的配伍禁忌（十八反 / 十九畏）。"""
+        ...
+
+    def taboo_rules(self, herb_names: list[str]) -> list[dict]:
+        """禁用药与该方有交集的症状/证型/人群禁忌规则。"""
         ...
 
     def resolve_herb(self, name: str) -> str | None:

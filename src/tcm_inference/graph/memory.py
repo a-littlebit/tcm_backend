@@ -85,6 +85,22 @@ class InMemoryRepository:
     def modifier_atoms(self) -> list[str]:
         return [aid for aid, rec in self._atom_index.items() if rec.get("modifier")]
 
+    # ---- 协议新接口（下一步实现）----
+    def atom_groups(self) -> dict[str, list[str]]:
+        raise NotImplementedError
+
+    def red_flags(self) -> list[dict]:
+        raise NotImplementedError
+
+    def herb_records(self, names: list[str]) -> dict[str, dict]:
+        raise NotImplementedError
+
+    def incompatible_pairs(self, herb_names: list[str]) -> list[dict]:
+        raise NotImplementedError
+
+    def taboo_rules(self, herb_names: list[str]) -> list[dict]:
+        raise NotImplementedError
+
     # ---- 索引 ----
     @cached_property
     def _syndrome_index(self) -> dict[str, dict]:

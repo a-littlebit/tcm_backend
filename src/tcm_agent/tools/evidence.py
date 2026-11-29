@@ -3,8 +3,9 @@
 三条硬规则：
 
 1. **不抢证据**：医生点选与仪器识别的证据不被 Agent 覆盖，只提示已存在。
-2. **不造原子**：解析不出知识库原子的说法一律落成库外表述（伪原子
-   ``L1-X-OTHER`` 的 mentions），不参与辨证，但参与红旗扫描。
+2. **不造原子**：``add_symptoms`` 只认精确原子名与 id，解析不出就报错，绝不自己
+   造一个；库外说法走 ``record_other_mention`` 记成原文摘录，不参与辨证，但参与
+   红旗扫描。
 3. **删不销账**：撤回只把 ``status`` 改成 ``removed_by_agent``，原值与来源留在
    账上，面板灰显；只有 ``source=agent`` 的证据允许撤回。
 """
@@ -32,7 +33,9 @@ from .base import (
 
 class SymptomItem(BaseModel):
     atom_id: str | None = Field(default=None, description="知识库原子 id，如 L1-S001")
-    name: str | None = Field(default=None, description="症状名，需能在知识库解析")
+    name: str | None = Field(
+        default=None, description="症状名，须与知识库原子名逐字一致"
+    )
     raw: str | None = Field(default=None, description="患者原话片段")
     uncertain: bool = Field(default=False, description="语气含糊时为 true")
 
@@ -54,35 +57,39 @@ class ForgetMentionArgs(BaseModel):
     mention_id: str = Field(description="record_other_mention 返回的 id")
 
 
-def resolve_atom(repo, atom_id: str | None, name: str | None) -> str | None:
-    """把 atom_id / name 解析成知识库原子；解析不出返回 ``None``。"""
+def resolve_atom(repo, atom_id: str | None, name: str | None) -> str:
+    """解析成知识库原子 id。只认 id 与**精确**名称，不做任何模糊匹配。
+
+    上游 ``recall_atoms`` 返回的就是原子名，工具描述也要求逐字照抄；既然已有
+    唯一标识，下游再猜只会制造「看起来正常、其实丢了一项」的静默错误。
+    """
     atoms = repo.atoms()
-    if atom_id and atom_id in atoms:
-        return atom_id
+    if atom_id:
+        if atom_id in atoms:
+            return atom_id
+        raise ToolError("unknown_atom", f"原子 id {atom_id} 不在知识库")
     term = (name or "").strip()
     if not term:
-        return None
+        raise ToolError(
+            "missing_name",
+            "症状项必须给 atom_id 或精确 name；库外表述请改用 record_other_mention",
+        )
     for aid, rec in atoms.items():
         if rec["name"] == term:
             return aid
-    bucket = repo.term_index().get(term)
-    if bucket:
-        return bucket[0][0]  # 同词按置信度降序，取最高
-    return None
+    raise ToolError(
+        "unknown_atom",
+        f"「{term}」不在库内。先 recall_atoms 确认候选名再逐字照抄；"
+        "若确属库外表述，改用 record_other_mention",
+    )
 
 
 def _merge_one(
     state: InferenceState, repo, item: SymptomItem, turn: int
 ) -> tuple[InferenceState, str, str]:
-    """录入一项。返回 ``(新状态, 标记, atom_id 或原文)``。"""
+    """录入一项。返回 ``(新状态, 标记, atom_id)``。"""
     raw = (item.raw or "").strip() or None
     atom_id = resolve_atom(repo, item.atom_id, item.name)
-
-    if atom_id is None:
-        text = (item.name or item.raw or "").strip()
-        if not text:
-            raise ToolError("empty_item", "症状项既没有 atom_id 也没有 name")
-        return state.with_other_mention(text, turn=turn), "other", text
 
     existing = state.evidence.get(atom_id)
     if existing is not None and existing.active and existing.source != "agent":
@@ -122,17 +129,14 @@ def build_add(deps: Deps) -> ToolSpec:
         current = state["inference"]
         added: list[str] = []
         skipped: list[str] = []
-        others: list[str] = []
         for item in args.items:
             current, mark, key = _merge_one(current, deps.repo, item, turn)
-            (added if mark == "added" else skipped if mark == "skipped" else others).append(key)
+            (added if mark == "added" else skipped).append(key)
 
         flagged = redflag_step.run(current, deps)  # 每次证据变更都跑红旗
         halted = flagged.stage == Stage.HALTED
 
         parts = [f"录入 {len(added)} 项"]
-        if others:
-            parts.append(f"库外表述 {len(others)} 项")
         if skipped:
             parts.append(f"已存在（非 Agent 来源，未覆盖）{len(skipped)} 项")
         if halted:
@@ -142,7 +146,6 @@ def build_add(deps: Deps) -> ToolSpec:
             flagged,
             "，".join(parts),
             added=added,
-            other_mentions=others,
             skipped=skipped,
             halted=halted,
             red_flags=[hit.text for hit in flagged.red_flags],
@@ -163,7 +166,7 @@ def build_remove(deps: Deps) -> ToolSpec:
         require_editable(state)
 
         current = state["inference"]
-        atom_id = resolve_atom(deps.repo, args.atom_id, args.atom_id) or args.atom_id
+        atom_id = resolve_atom(deps.repo, args.atom_id, args.atom_id)
         evidence = current.evidence.get(atom_id)
         if evidence is None or not evidence.active:
             raise ToolError("unknown_evidence", f"账上没有有效的 {atom_id}")

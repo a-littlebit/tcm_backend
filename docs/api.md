@@ -120,6 +120,26 @@ curl -H "Authorization: Bearer $TOKEN" 'localhost:8000/api/v1/sessions?limit=20'
 - `limit` 默认 20、上限 50；`total` 是自己会话总数，与 `limit` 无关。
 - `stage` / `evidence_count` / `last_message` 来自会话状态，只对当前页读取。
 
+## Agent 工具与阶段
+
+Agent 只能看到当前阶段绑定的工具（`tcm_agent.state.STAGE_TOOLS`），工具自己也按
+阶段复核，越界调用回 `step_not_ready`：
+
+| 工具 | 可用阶段 | 作用 |
+|---|---|---|
+| `recall_atoms` | created / normalized / awaiting_followup / diagnosed | 症状原子粗筛，返回候选名与 id |
+| `add_symptoms` | created / normalized / awaiting_followup | 录入症状；只认 `atom_id` 与**逐字一致**的原子名 |
+| `remove_symptom` | created / normalized / awaiting_followup | 撤回 Agent 自己录入的症状 |
+| `record_other_mention` | created / normalized / awaiting_followup | 记一句对不上原子的原话（不参与辨证） |
+| `forget_other_mention` | created / normalized / awaiting_followup | 按 `mention_id` 删掉记错的原文摘录 |
+| `diagnose` | created / normalized / awaiting_followup / diagnosed | 出证型候选与追问 |
+| `reopen_diagnosis` | diagnosed | 证据变了，回退辨证 |
+| `recommend_formulas` | diagnosed | 指南指方 → 安全校验，返回首选/备选/被拦 |
+| `search_ancient` | diagnosed / formulated | 按关键词检索相似典籍方，只出候选、不改结论 |
+| `recommend_ancient` | diagnosed / formulated | 从检索结果里挑 ≤5 首作为典籍参考 |
+| `finish` | formulated | 结束本次会话 |
+| `generate_emr` | formulated | 生成病历 |
+
 ## 1. 发一句话，收事件流
 
 ```bash
@@ -179,13 +199,41 @@ curl -s -H "Authorization: Bearer $TOKEN" localhost:8000/api/v1/sessions/$SID | 
 {
   "session_id": "...", "stage": "awaiting_followup", "version": 3,
   "busy": false, "run": null, "frozen": false, "active_run": null,
-  "messages": [], "evidence": [], "other_mentions": [],
-  "diagnosis": {}, "followup": {}, "formulas": {}, "ancient": []
+  "messages": [],
+  "evidence": [
+    {"atom_id": "L1-S001", "name": "胃脘隐痛", "source": "agent",
+     "confidence": 1.0, "raw": "胃里隐隐地疼", "status": "active"}
+  ],
+  "other_mentions": [
+    {"mention_id": "9f2c1a04", "text": "心里发慌", "turn": 2}
+  ],
+  "diagnosis": {}, "followup": {},
+  "formulas": {
+    "syndrome": "寒热错杂证", "tier": "confirmed", "primary": "半夏泻心汤",
+    "backup": [], "blocked": [], "can_prescribe": true, "warnings": []
+  },
+  "ancient": [
+    {"name": "半夏泻心汤", "source": "《伤寒论》卷三", "function": "和胃降逆，开结除痞",
+     "composition_raw": "半夏、黄芩、干姜、人参、炙甘草、黄连、大枣",
+     "usage": "水煎服"}
+  ],
+  "emr": null
 }
 ```
 
 `busy` 为真时表示有轮在跑；`run` 给出 `{run_id, turn}`，前端据此决定要不要挂
-`/stream`。`SessionView` 的 12 个字段原样返回，`busy`/`run` 是传输层附加字段。
+`/stream`。`SessionView` 的 13 个字段原样返回，`busy`/`run` 是传输层附加字段。
+
+三个字段的口径要分清：
+
+- `evidence` 只有知识库原子（`L1-*`）。库外表述**不再**造伪原子，`atom_id`
+  里不会出现 `L1-X-OTHER`。
+- `other_mentions` 是库外表述的原文摘录（`mention_id` / `text` / `turn`），
+  只用于红旗校验与病历留档，不参与辨证。
+- `ancient` 只含 Agent 用 `recommend_ancient` 选中的方（`name` / `source` /
+  `function` / `composition_raw` / `usage`）。**未选择时是空数组**，检索本身
+  不写这个字段。典籍参考为按检索词相似召回的参考，不构成治疗建议；原文剂量
+  未校订，不可直接照用。
 
 ## 4. 医生增删证据
 
@@ -197,7 +245,8 @@ curl -X PATCH localhost:8000/api/v1/sessions/$SID/evidence \
 ```
 
 - 批量原子：一次请求要么全生效，要么整单拒绝。
-- `add` 的原子必须在知识库里，否则 `422 unknown_atom`；库外症状只能由 Agent 产生。
+- `add` 的原子必须在知识库里，否则 `422 unknown_atom`。库外表述不落证据、也不
+  进这个接口——由 Agent 的 `record_other_mention` 记进 `other_mentions`。
 - `remove` 可删任何来源，写 `status=removed_by_doctor`，原值保留（面板灰显）。
 - 只在 `created` / `normalized` / `awaiting_followup` 可改；`diagnosed` 之后需要
   先让 Agent `reopen_diagnosis`。

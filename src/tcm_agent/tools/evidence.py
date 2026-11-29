@@ -46,6 +46,14 @@ class RemoveSymptomArgs(BaseModel):
     reason: str = Field(default="", description="撤回原因，写进审计")
 
 
+class RecordMentionArgs(BaseModel):
+    text: str = Field(min_length=1, description="患者原话里对不上知识库原子的那一句")
+
+
+class ForgetMentionArgs(BaseModel):
+    mention_id: str = Field(description="record_other_mention 返回的 id")
+
+
 def resolve_atom(repo, atom_id: str | None, name: str | None) -> str | None:
     """把 atom_id / name 解析成知识库原子；解析不出返回 ``None``。"""
     atoms = repo.atoms()
@@ -186,5 +194,66 @@ def build_remove(deps: Deps) -> ToolSpec:
         name="remove_symptom",
         description=TOOL_DESCRIPTIONS["remove_symptom"],
         args_model=RemoveSymptomArgs,
+        handler=handler,
+    )
+
+
+def build_record_mention(deps: Deps) -> ToolSpec:
+    def handler(state: AgentState, args: RecordMentionArgs) -> ToolOutcome:
+        require_tools(state, "record_other_mention")
+        require_editable(state)
+
+        text = (args.text or "").strip()
+        if not text:
+            raise ToolError("empty_mention", "库外表述不能为空")
+
+        current = state["inference"]
+        after = current.with_other_mention(text, turn=int(state.get("turn") or 0))
+        after = redflag_step.run(after, deps)  # 库外表述参与红旗扫描
+        mention = after.other_mentions[-1]
+
+        outcome = success(
+            after,
+            "已记录 1 条原文摘录",
+            mention_id=mention.mention_id,
+            text=mention.text,
+            note="仅用于红旗校验与留档，不参与辨证",
+            halted=after.stage == Stage.HALTED,
+        )
+        return _outcome_with_update(outcome, state, after)
+
+    return ToolSpec(
+        name="record_other_mention",
+        description=TOOL_DESCRIPTIONS["record_other_mention"],
+        args_model=RecordMentionArgs,
+        handler=handler,
+    )
+
+
+def build_forget_mention(deps: Deps) -> ToolSpec:
+    def handler(state: AgentState, args: ForgetMentionArgs) -> ToolOutcome:
+        require_tools(state, "forget_other_mention")
+        require_editable(state)
+
+        current = state["inference"]
+        after = current.without_mention(args.mention_id)
+        if after is current:
+            raise ToolError(
+                "unknown_mention",
+                f"没有 id 为 {args.mention_id} 的原文摘录",
+            )
+
+        outcome = success(
+            after,
+            "已删除 1 条原文摘录",
+            removed=args.mention_id,
+            halted=after.stage == Stage.HALTED,
+        )
+        return _outcome_with_update(outcome, state, after)
+
+    return ToolSpec(
+        name="forget_other_mention",
+        description=TOOL_DESCRIPTIONS["forget_other_mention"],
+        args_model=ForgetMentionArgs,
         handler=handler,
     )

@@ -201,6 +201,14 @@ TOOL_DESCRIPTIONS = {
         "撤回本次会话里由 Agent 录入的症状。只对 source=agent 的证据生效；"
         "医生点选或仪器识别的证据需要医生在面板上确认，工具只会返回提示。"
     ),
+    "record_other_mention": (
+        "记录一句对不上知识库原子的患者表述（原文摘录）。"
+        "只用于红旗校验与病历留档，**不参与辨证**；不要用它代替能对上原子的症状。"
+        "返回 mention_id，需要撤销时用 forget_other_mention。"
+    ),
+    "forget_other_mention": (
+        "删掉一条记错的原文摘录。只能删本会话 record_other_mention 返回过的 id。"
+    ),
     "diagnose": (
         "用当前症状跑证型推断。返回候选证型、得分与充分性；"
         "证据不够时自动生成待确认问题并转入追问阶段。"

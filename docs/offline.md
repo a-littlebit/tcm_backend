@@ -17,11 +17,13 @@ bundle-2026.11.23.1/
 │   ├── symptom_patterns.json         # 修饰正则（运行期必需）
 │   ├── syndrome_function_map.json    # 证型→功效/锚点
 │   └── treatment_lexemes.json        # 治法词表（语义召回扩写）
-├── corpus/
-│   └── corpus.jsonl                  # 已清洗语料（约 8.9MB / 20,989 行）
-└── index/
-    └── ancient_index.json            # 离线构建的古籍检索索引（约 2.6MB）
+└── corpus/
+    └── corpus.jsonl                  # 已清洗语料（约 8.9MB / 20,989 行）
 ```
+
+共 **9 个文件**。`index/ancient_index.json` 已废弃，不再产出（见 §2b）。
+`corpus.jsonl` 是**向量库的元数据**（向量行序 ↔ 语料行序），发布包只是它的离线来源；
+`bootstrap` 会把它发布到 `artifacts/formulas.jsonl`，此后在线只读产物目录。
 
 `corpus_variant_corrections.json`、`pending/` 等只在原型 ETL 使用，不进包。
 包本身**不入任何仓库**，部署时挂载到 `TCM_BUNDLE_DIR`。
@@ -134,8 +136,8 @@ uv run python etl/export_bundle.py --out dist/bundle-2026.11.23.1
 
 导出规则：
 
-1. **先校验再打包**：检查 `ancient_index.json` 的版本戳与当前 knowledge/corpus 哈希
-   一致；不一致直接报错，提示先重跑索引构建，不导出“半新半旧”的包。
+1. **不再校验索引版本戳**：`ancient_index.json` 已废弃，导出脚本只做拷贝与哈希。
+   （原先的版本戳检查是为了防止「知识改了、索引没重建」，索引退场后该风险一并消失。）
 2. **原子写入**：先写临时目录，`manifest.json` 最后写，成功后整体 rename。
 3. **摘要**：输出文件数、总大小、各 count、`bundle_version`。
 4. **可复现**：除 `created_at` 外，同样输入产出同样哈希。

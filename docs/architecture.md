@@ -27,7 +27,9 @@ bundle/ ──► etl.import_graph ──► Neo4j（结构 + 8 份 Meta）
   节点后产生几千次跳转（2C2G 不划算）。
 - **版本最后写**：导图先清空 `TCM_` 子图、再写节点/边，最后写 `bundle_version`。
   中途失败不会留下“已导入”的假象。
-- **古籍索引随包走**：`index/ancient_index.json` 是离线算好的候选，在线语义路只做补位。
+- **古籍不再随包带索引**：`index/ancient_index.json` 已废弃（证型级粗排先验阈值未校准，
+  与指南指方重复）。古籍只剩在线向量召回一路，`artifacts/vectors.npy` + `artifacts/formulas.jsonl`
+  成对使用；发布包只承担离线导入。
 
 ## 2. 在线状态机
 

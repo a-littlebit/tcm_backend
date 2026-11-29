@@ -170,6 +170,14 @@ def test_embedder_error_does_not_raise(tmp_path: Path) -> None:
     assert any("RuntimeError" in note for note in evidence.notes)
 
 
+def test_retrieve_signature_only_takes_syndrome_and_query() -> None:
+    """判定退役后，检索只吃 syndrome_id 与 query_text。"""
+    import inspect
+
+    params = set(inspect.signature(AncientRetriever.retrieve).parameters)
+    assert params == {"self", "syndrome_id", "query_text"}
+
+
 # -- 真实数据 ------------------------------------------------------------
 
 

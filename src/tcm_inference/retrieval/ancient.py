@@ -64,10 +64,9 @@ class AncientHit(BaseModel):
 
 
 class AncientEvidence(BaseModel):
-    """一次古籍检索的三份视图与状态。
+    """一次古籍检索的结果。
 
-    ``verdicts`` 由 ``steps.ancient`` 在注入 LLM 后写入，元素为
-    ``(方名, Verdict)``；检索本身不产生判定，保持为空。
+    检索本身不做任何判定——选哪几首由 Agent 用 ``recommend_ancient`` 决定。
     """
 
     model_config = ConfigDict(frozen=True)
@@ -75,7 +74,6 @@ class AncientEvidence(BaseModel):
     mapped: tuple[AncientHit, ...] = ()
     semantic: tuple[AncientHit, ...] = ()
     merged: tuple[AncientHit, ...] = ()
-    verdicts: tuple[tuple[str, Any], ...] = ()
     status: str = "ok"
     notes: tuple[str, ...] = ()
 
@@ -331,18 +329,12 @@ class AncientRetriever:
         self,
         *,
         syndrome_id: str = "",
-        syndrome_name: str = "",
-        formula_names: Iterable[str] = (),
-        active_atoms: Iterable[str] = frozenset(),
         query_text: str = "",
     ) -> AncientEvidence:
         """按 ``steps.ancient`` 的注入契约检索，任何异常都落到 ``status``/``notes``。
 
-        ``formula_names`` / ``active_atoms`` 暂不参与排序：索引已按证型算好候选，
-        语义路只看 ``query_text``。保留参数是为了下一步做方剂级佐证时不再改签名。
+        语义路只看 ``query_text``。
         """
-        del syndrome_name, formula_names, active_atoms
-
         self._notes = []
         self._ensure_loaded()
         if self._failure:

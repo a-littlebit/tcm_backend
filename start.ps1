@@ -242,8 +242,11 @@ if ($Sync -or -not (Test-Path (Join-Path $root '.venv'))) {
 }
 
 # ---- 7. 启动 ----
+# 用 `python -m uvicorn` 而非 `uvicorn` trampoline：.venv 被移动/复制后，
+# Scripts 下的 *.exe 里记的脚本路径会失效（uv trampoline failed to canonicalize
+# script path），而解释器本身是好的。python -m 不依赖 trampoline。
 $uvicornArgs = @(
-    'run', 'uvicorn', 'tcm_api.app:create_app',
+    'run', 'python', '-m', 'uvicorn', 'tcm_api.app:create_app',
     '--factory', '--host', $BindHost, '--port', "$Port"
 )
 if ($Reload) {

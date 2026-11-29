@@ -129,17 +129,11 @@ def _formula_lines(state: InferenceState) -> list[str]:
 
 
 def _ancient_lines(state: InferenceState) -> list[str]:
-    evidence = state.ancient
-    merged = getattr(evidence, "merged", ()) or ()
-    if not merged:
+    picked = list(getattr(state, "ancient_selected", ()) or ())
+    if not picked:
         return []
-    direction = {name: getattr(v, "direction", "unknown") for name, v in
-                 getattr(evidence, "verdicts", ()) or ()}
-    top = [
-        f"{hit.name}（{direction.get(hit.name, '未判定')}）"
-        for hit in list(merged)[:5]
-    ]
-    return ["典籍佐证：" + "、".join(top)]
+    names = [hit.name for hit in picked[:5]]
+    return ["典籍参考（Agent 已选，仅供参考）：" + "、".join(names)]
 
 
 def render_context(state: InferenceState, deps) -> str:
@@ -216,12 +210,13 @@ TOOL_DESCRIPTIONS = {
         "证据锁定后要补症状必须先调用它。"
     ),
     "recommend_formulas": (
-        "在已辨证且证据充分时出方：指南方 → 安全校验 → 映射典籍方。"
-        "被拦下的方会连原因一起返回。"
+        "在已辨证且证据充分时出方：指南指方 → 安全校验。被拦下的方会连原因一起返回。"
+        "出方后如需典籍参考，再调 search_ancient（相似检索，仅供参照）。"
     ),
     "search_ancient": (
-        "按关键词检索典籍方作佐证，只追加佐证、不改阶段与结论。"
-        "direction=opposite 的方只能作为反向参考。"
+        "按关键词检索相似典籍方，只返回候选、不改结论与阶段。"
+        "关键词用空格分隔，如「痞满 胀满 寒热错杂」。检索结果不含专业判定，"
+        "要采用其中某一首，调 recommend_ancient。"
     ),
     "recommend_ancient": (
         "从本会话 search_ancient 检索过的方里挑几首作为参考（最多 5 首），"

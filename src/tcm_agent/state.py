@@ -27,13 +27,17 @@ class AgentState(TypedDict):
 # 每个阶段绑定的工具。模型只看到自己现在能用的那些，因此提示词里不需要
 # 再写「本阶段可做 / 不可做」—— 工具集合本身就是约束。
 STAGE_TOOLS: dict[Stage, tuple[str, ...]] = {
-    Stage.CREATED: ("recall_atoms", "add_symptoms", "remove_symptom", "diagnose"),
-    Stage.NORMALIZED: ("recall_atoms", "add_symptoms", "remove_symptom", "diagnose"),
+    Stage.CREATED: (
+        "recall_atoms", "add_symptoms", "remove_symptom",
+        "record_other_mention", "forget_other_mention", "diagnose",
+    ),
+    Stage.NORMALIZED: (
+        "recall_atoms", "add_symptoms", "remove_symptom",
+        "record_other_mention", "forget_other_mention", "diagnose",
+    ),
     Stage.AWAITING_FOLLOWUP: (
-        "recall_atoms",
-        "add_symptoms",
-        "remove_symptom",
-        "diagnose",
+        "recall_atoms", "add_symptoms", "remove_symptom",
+        "record_other_mention", "forget_other_mention", "diagnose",
     ),
     Stage.DIAGNOSED: (
         "recall_atoms",
@@ -43,7 +47,9 @@ STAGE_TOOLS: dict[Stage, tuple[str, ...]] = {
         "search_ancient",
         "recommend_ancient",
     ),
-    Stage.FORMULATED: ("search_ancient", "finish", "generate_emr"),
+    Stage.FORMULATED: (
+        "search_ancient", "recommend_ancient", "finish", "generate_emr",
+    ),
     Stage.HALTED: (),
     Stage.COMPLETED: (),
 }

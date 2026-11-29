@@ -98,7 +98,7 @@ class InferenceService:
         return formulas_step.run(state, self.deps)
 
     def run_ancient(self, state: InferenceState, **kwargs: Any) -> InferenceState:
-        """检索古籍佐证。``query_text`` / ``quotes`` 可覆盖查询与仲裁输入。"""
+        """检索典籍佐证。``query_text`` 可覆盖检索关键词（默认 ``state.text``）。"""
         return ancient_step.run(state, self.deps, **kwargs)
 
     # ---- 回放 ----

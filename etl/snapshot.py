@@ -77,6 +77,13 @@ def _rows(rows: Iterable[dict], key: Callable[[dict], object]) -> list[dict]:
     return sorted(rows, key=key)
 
 
+def _load_optional(bundle, rel: str):
+    """可选文件：不存在就返回 None（用于已废弃的离线索引）。"""
+    if not bundle.path(SOURCES[rel]).is_file():
+        return None
+    return _load(bundle, rel)
+
+
 def _load(bundle, rel: str):
     p = bundle.path(SOURCES[rel])
     if rel.endswith(".jsonl"):
@@ -92,7 +99,9 @@ def build(bundle) -> dict:
     safety = _load(bundle, "knowledge/safety_rules.json")
     fmap = _load(bundle, "knowledge/syndrome_function_map.json")
     corpus = _load(bundle, "corpus/corpus.jsonl")
-    index = _load(bundle, "index/ancient_index.json")
+    # 古籍离线索引已废弃：没有它就不产 TCM_MATCHES / TCM_CANDIDATE_FOR 边，
+    # 古籍推荐改由在线向量召回承担。
+    index = _load_optional(bundle, "index/ancient_index.json")
 
     map_by_id = {e["syndrome_id"]: e for e in fmap["syndromes"]}
     resolution: dict[str, str] = herbs_doc["name_resolution"]
@@ -212,7 +221,7 @@ def build(bundle) -> dict:
     matches_rows = []      # 强映射（evidence >= STRONG_MIN）→ TCM_MATCHES
     cand_rows = []        # 候选池成员 → TCM_CANDIDATE_FOR
     missing: list[str] = []
-    for sid_, entry in index["syndromes"].items():
+    for sid_, entry in ((index or {}).get("syndromes") or {}).items():
         for rank, c in enumerate(entry["candidates"], 1):
             fid = formula_by_name.get(c["name"])
             if fid is None:

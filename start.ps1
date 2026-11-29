@@ -221,7 +221,8 @@ if ($DataDir) { $env:TCM_API_DATA_DIR = $DataDir }
 if (-not $NoWeb) {
     $web = if ($WebDir) { $WebDir } else { Get-Setting 'TCM_API_WEB_DIR' }
     if (-not $web) {
-        $candidate = 'D:/workspace/src/tcm_frontend/dist'
+        # 前端与后端同级：tcm/tcm_backend/inference → tcm/tcm_frontend
+        $candidate = [System.IO.Path]::GetFullPath((Join-Path $root '../../tcm_frontend/dist'))
         if (Test-Path (Join-Path $candidate 'index.html')) { $web = $candidate }
     }
     if ($web -and (Test-Path (Join-Path $web 'index.html'))) {

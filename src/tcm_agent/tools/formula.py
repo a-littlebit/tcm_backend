@@ -103,9 +103,6 @@ def build_recommend(service, deps) -> ToolSpec:
         result = after.formulas
         assert isinstance(result, Result)
 
-        # 指南方出完再做典籍佐证：两边都只作为医生的参考，不互相覆盖。
-        after = service.run_ancient(after, quotes=atom_quotes(after) or None)
-
         view = _formula_view(after)
         if result.insufficient:  # 闸门用了同一口径，正常不会走到
             raise ToolError("insufficient_evidence", "证据不足，未出方")
@@ -116,7 +113,10 @@ def build_recommend(service, deps) -> ToolSpec:
             f"已出方：{primary}",
             stage=after.stage.value,
             formulas=view,
-            ancient=_ancient_view(after),
+            note=(
+                "指南指方已出。如需典籍参考，可调 search_ancient 做相似检索"
+                "（仅为参考，不构成治疗建议）"
+            ),
         )
         return ToolOutcome(
             ok=True,

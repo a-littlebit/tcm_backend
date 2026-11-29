@@ -31,6 +31,7 @@ def build_registry(deps: Deps) -> dict[str, ToolSpec]:
         diagnose_tools.build_reopen(service, deps),
         formula_tools.build_recommend(service, deps),
         formula_tools.build_search_ancient(service, deps),
+        formula_tools.build_recommend_ancient(deps),
         formula_tools.build_finish(service, deps),
         emr_tools.build(deps),
     ]

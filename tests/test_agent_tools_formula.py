@@ -85,3 +85,50 @@ def test_search_ancient_respects_top_k(ancient_deps) -> None:
     )
     payload = json.loads(out.message)
     assert [row["name"] for row in payload["data"]["candidates"]] == ["方-甲", "方-乙"]
+
+
+def _with_seen(names=("方-甲", "方-乙")):
+    from tcm_inference.retrieval.ancient import AncientHit
+    seen = {n: AncientHit(name=n, source="《伤寒论》") for n in names}
+    return _diagnosed(ancient_seen=seen)
+
+
+def test_recommend_ancient_rejects_unseen_name(ancient_deps) -> None:
+    registry = build_registry(ancient_deps)
+    out = run_tool(
+        registry["recommend_ancient"], _with_seen(),
+        registry["recommend_ancient"].args_model(names=["没查过的方"]),
+    )
+    payload = json.loads(out.message)
+    assert out.ok is False
+    assert payload["error"] == "unknown_candidate"
+
+
+def test_recommend_ancient_rejects_more_than_five(ancient_deps) -> None:
+    registry = build_registry(ancient_deps)
+    names = [f"方-{i}" for i in range(6)]
+    out = run_tool(
+        registry["recommend_ancient"], _with_seen(tuple(names)),
+        registry["recommend_ancient"].args_model(names=names),
+    )
+    assert json.loads(out.message)["error"] == "too_many_selected"
+
+
+def test_recommend_ancient_is_idempotent_and_survives_new_search(ancient_deps) -> None:
+    registry = build_registry(ancient_deps)
+    first = run_tool(
+        registry["recommend_ancient"], _with_seen(),
+        registry["recommend_ancient"].args_model(names=["方-甲"]),
+    )
+    second = run_tool(
+        registry["recommend_ancient"], first.update,
+        registry["recommend_ancient"].args_model(names=["方-乙"]),
+    )
+    picked = second.update["inference"].ancient_selected
+    assert [hit.name for hit in picked] == ["方-乙"]      # 覆盖而非累加
+
+    searched = run_tool(
+        registry["search_ancient"], second.update,
+        registry["search_ancient"].args_model(keywords="痞满"),
+    )
+    assert [h.name for h in searched.update["inference"].ancient_selected] == ["方-乙"]

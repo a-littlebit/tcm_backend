@@ -33,6 +33,17 @@ class SearchAncientArgs(BaseModel):
     top_k: int = Field(default=8, ge=1, le=20, description="返回候选数上限")
 
 
+MAX_SELECTED = 5
+
+
+class RecommendAncientArgs(BaseModel):
+    names: list[str] = Field(
+        min_length=1,
+        description="从本会话 search_ancient 结果里挑出的方名，逐字照抄",
+    )
+    note: str | None = Field(default=None, description="一句话说明挑选理由")
+
+
 class FinishArgs(BaseModel):
     summary: str | None = Field(default=None, description="留给下一次复诊的一句话小结")
 
@@ -180,6 +191,60 @@ def build_search_ancient(service, deps) -> ToolSpec:
         name="search_ancient",
         description=TOOL_DESCRIPTIONS["search_ancient"],
         args_model=SearchAncientArgs,
+        handler=handler,
+    )
+
+
+def build_recommend_ancient(deps) -> ToolSpec:
+    def handler(state: AgentState, args: RecommendAncientArgs) -> ToolOutcome:
+        require_tools(state, "recommend_ancient")
+        require_stage(state, Stage.DIAGNOSED, Stage.FORMULATED)
+
+        current = state["inference"]
+        names = list(dict.fromkeys(n.strip() for n in args.names if n and n.strip()))
+        if not names:
+            raise ToolError("empty_selection", "至少要选一首方")
+        if len(names) > MAX_SELECTED:
+            raise ToolError(
+                "too_many_selected",
+                f"最多选 {MAX_SELECTED} 首，本次给了 {len(names)} 首",
+            )
+        missing = [n for n in names if n not in current.ancient_seen]
+        if missing:
+            raise ToolError(
+                "unknown_candidate",
+                f"{'、'.join(missing)} 不在本会话的检索结果里；先 search_ancient 再选",
+            )
+
+        picked = tuple(current.ancient_seen[n] for n in names)
+        after = current.model_copy(update={
+            "ancient_selected": picked,
+            "audit": current.audit + [AuditEvent(
+                step="ancient", reason="selected", detail="、".join(names)
+            )],
+        })
+        outcome = success(
+            after,
+            f"已选 {len(picked)} 首典籍参考",
+            stage=after.stage.value,
+            selected=[_ancient_item(hit) for hit in picked],
+            note=args.note,
+            disclaimer=(
+                "典籍方剂为按检索词相似召回的参考，不构成治疗建议；"
+                "原文剂量未校订，不可直接照用。"
+            ),
+        )
+        return ToolOutcome(
+            ok=True,
+            summary=outcome.summary,
+            message=outcome.message,
+            update={"inference": after, "version": int(state.get("version") or 0) + 1},
+        )
+
+    return ToolSpec(
+        name="recommend_ancient",
+        description=TOOL_DESCRIPTIONS["recommend_ancient"],
+        args_model=RecommendAncientArgs,
         handler=handler,
     )
 

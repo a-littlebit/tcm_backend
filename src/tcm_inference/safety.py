@@ -3,13 +3,14 @@
 四道检查按 ``safety_rules.check_order`` 执行：红旗 → 人口学 → 配伍禁忌 → 毒性 →
 症状/证型禁忌。命中即产出原因；最终 ``action`` 决定是照常输出、切备选方，还是不出方。
 
-本模块为纯函数，不做 I/O，不依赖 LLM；所有规则数据来自
-:class:`KnowledgeRepository` 的 ``meta("safety")`` / ``herbs()`` / ``syndromes()``。
+本模块为纯函数，不做 I/O，不依赖 LLM；知识全部由图提供：``herb_records`` /
+``incompatible_pairs`` / ``taboo_rules`` / ``red_flags`` 只出「数据形状」，分级、
+文案、去重等判定语义留在 Python 里。
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -29,6 +30,9 @@ _DEMO_KEYS = {
     "月经": "menstruating",
     "经期": "menstruating",
 }
+
+# 配伍禁忌的稳定输出顺序：十八反在前，同类按 rule_id
+_PAIR_KIND_ORDER = {"十八反": 0, "十九畏": 1}
 
 
 @dataclass(frozen=True)
@@ -53,81 +57,61 @@ def _composition(formula: Any) -> list[str]:
     return list(comp or [])
 
 
-def _canon_set(repo: KnowledgeRepository, names: list[str]) -> set[str]:
-    out: set[str] = set()
-    for n in names:
-        out.add(repo.resolve_herb(n) or n)
+def _canonical_names(raw_names: Iterable[str], recs: dict[str, dict]) -> list[str]:
+    """方中药 -> 规范名，按方中首次出现的顺序去重。
+
+    库外名字保留字面：拿不到记录不等于可以静默丢弃，否则「方里有禁忌药」
+    会因为知识库没收录而看不出来。
+    """
+    out: list[str] = []
+    for raw in raw_names:
+        canon = (recs.get(raw) or {}).get("name") or raw
+        if canon not in out:
+            out.append(canon)
     return out
 
 
-def _composition_canon(repo: KnowledgeRepository, formula: Any) -> dict[str, str]:
-    """组成药 -> 规范名。保留原文以便在提示中显示用户看到的写法。"""
-    return {h: (repo.resolve_herb(h) or h) for h in _composition(formula)}
-
-
-def _herb_records(repo: KnowledgeRepository) -> dict[str, dict]:
-    """名称/别名 -> 药材记录；``name_resolution`` 作兜底。"""
-    idx: dict[str, dict] = {}
-    doc = repo.herbs()
-    for h in doc.get("herbs") or []:
-        idx.setdefault(h["name"], h)
-        for alias in h.get("aliases") or []:
-            idx.setdefault(alias, h)
-    for alias, canon in (doc.get("name_resolution") or {}).items():
-        rec = idx.get(canon)
-        if rec is not None:
-            idx.setdefault(alias, rec)
-    return idx
-
-
-def _herb_record(
-    repo: KnowledgeRepository, name: str, records: dict[str, dict]
-) -> dict | None:
-    rec = records.get(name)
-    if rec is not None:
-        return rec
-    canon = repo.resolve_herb(name)
-    return records.get(canon) if canon else None
-
-
-def _herbs_in(repo: KnowledgeRepository, formula: Any, names: list[str]) -> list[str]:
-    """返回方中命中的禁忌药（用方剂里的原始写法）。"""
-    targets = _canon_set(repo, names)
-    return [h for h in _composition(formula) if (repo.resolve_herb(h) or h) in targets]
+def _hit_names(
+    raw_names: Iterable[str], recs: dict[str, dict], forbidden: Iterable[str]
+) -> list[str]:
+    """返回方中命中禁忌的药（用方剂里的原始写法，保持医生看到的字面）。"""
+    targets = set(forbidden)
+    out: list[str] = []
+    for raw in raw_names:
+        canon = (recs.get(raw) or {}).get("name") or raw
+        if canon in targets and raw not in out:
+            out.append(raw)
+    return out
 
 
 # ---- 配伍禁忌 ----
 
 
-def _check_pairs(
-    repo: KnowledgeRepository,
-    formula: Any,
-    comp: dict[str, str],
-    section: str,
-    category: str,
-    level: str,
-) -> list[tuple[str, str]]:
-    data = repo.meta("safety").get(section) or {}
-    pairs = list(data.get("pairs", [])) + list(data.get("extended_pairs", []))
-    present: dict[str, str] = {}
-    for raw, canon in comp.items():
-        present.setdefault(canon, raw)
+def _check_pairs(pairs: list[dict]) -> list[tuple[str, str]]:
+    """十八反 / 十九畏。
 
-    findings: list[tuple[str, str]] = []
+    ``incompatible_pairs`` 给的是边：同一规则在方里有多个写法时会返回多行
+    （如方中同时有「甘草」「炙甘草」+「甘遂」）。按 ``rule_id`` 去重，取
+    ``sorted([a, b])`` 最小的那个组合，保证一条规则只报一次且结果稳定。
+    """
+    chosen: dict[str, tuple[tuple[str, str], dict]] = {}
     for pair in pairs:
-        side_a = _canon_set(repo, pair["a"]) & set(present)
-        side_b = _canon_set(repo, pair["b"]) & set(present)
-        if side_a and side_b:
-            a_raw = present[sorted(side_a)[0]]
-            b_raw = present[sorted(side_b)[0]]
-            reason = pair.get("note") or (
-                f"{a_raw} 与 {b_raw} 属{category}，禁止同方使用"
-            )
-            findings.append((
-                level,
-                f"{pair['id']} {category}：{a_raw}+{b_raw}。{reason}",
-            ))
-    return findings
+        key = tuple(sorted((pair["a"], pair["b"])))
+        current = chosen.get(pair["rule_id"])
+        if current is None or key < current[0]:
+            chosen[pair["rule_id"]] = (key, pair)
+
+    rows: list[tuple[int, str, str]] = []
+    for rule_id, (_, pair) in chosen.items():
+        a, b = pair["a"], pair["b"]
+        note = pair.get("note") or f"{a} 与 {b} 属{pair['kind']}，禁止同方使用"
+        rows.append((
+            _PAIR_KIND_ORDER.get(pair["kind"], len(_PAIR_KIND_ORDER)),
+            rule_id,
+            f"{rule_id} {pair['kind']}：{a}+{b}。{note}",
+        ))
+    rows.sort()
+    return [("block", text) for _, _, text in rows]
 
 
 # ---- 人口学禁忌 ----
@@ -146,25 +130,27 @@ def _demographic(profile: PatientProfile, attr: str) -> bool:
     return any(kw in text for kw, target in _DEMO_KEYS.items() if target == attr)
 
 
-def _check_profile(
-    repo: KnowledgeRepository, formula: Any, profile: PatientProfile
+def _check_pregnancy(
+    profile: PatientProfile, raw_names: list[str], recs: dict[str, dict]
 ) -> list[tuple[str, str]]:
-    """妊娠检查。妊娠有独立的禁用/慎用清单。"""
-    findings: list[tuple[str, str]] = []
+    """妊娠检查。妊娠有独立的禁用/慎用清单，分级记在药材节点上。"""
     if not _demographic(profile, "pregnant"):
-        return findings
+        return []
 
-    preg = repo.meta("safety")["pregnancy"]
-    forbidden = preg.get("forbidden") or {}
-    caution = preg.get("caution") or {}
+    def flagged(level: str) -> list[str]:
+        return [
+            raw for raw in raw_names
+            if (recs.get(raw) or {}).get("pregnancy") == level
+        ]
 
-    hit = _herbs_in(repo, formula, forbidden.get("herbs") or [])
+    findings: list[tuple[str, str]] = []
+    hit = flagged("forbidden")
     if hit:
         findings.append((
             "block",
             f"PREG-FORBID 妊娠禁忌：妊娠禁用：{'、'.join(hit)}",
         ))
-    hit2 = _herbs_in(repo, formula, caution.get("herbs") or [])
+    hit2 = flagged("caution")
     if hit2:
         findings.append((
             "downgrade",
@@ -177,7 +163,7 @@ def _check_profile(
 
 
 def _check_toxicity(
-    repo: KnowledgeRepository, formula: Any, records: dict[str, dict]
+    raw_names: list[str], recs: dict[str, dict]
 ) -> list[tuple[str, str]]:
     """毒性处理口径。
 
@@ -185,20 +171,17 @@ def _check_toxicity(
     标注炮制与煎法要求，并约束剂量输出。只有大毒（level 3）才拦截。
     """
     findings: list[tuple[str, str]] = []
-    policy = repo.meta("safety").get("toxicity_policy") or {}
-    special = policy.get("special_processing") or {}
-
-    for herb in _composition(formula):
-        rec = _herb_record(repo, herb, records)
+    for herb in raw_names:
+        rec = recs.get(herb)
         if not rec or not rec.get("is_toxic"):
             continue
-        level = int(rec.get("toxicity_level", 0))
-        canon = rec["name"]
+        level = int(rec.get("toxicity_level") or 0)
         labels = "、".join(rec.get("toxicity_labels") or []) or "未标注"
-        base = f"{herb}（{canon}）毒性等级 {level}（{labels}）"
+        base = f"{herb}（{rec['name']}）毒性等级 {level}（{labels}）"
+        processing = rec.get("processing")
         reason = (
-            f"{base}。{special[canon]}"
-            if canon in special
+            f"{base}。{processing}"
+            if processing
             else f"{base}，需按规范炮制并按医嘱使用"
         )
 
@@ -218,7 +201,7 @@ def _check_toxicity(
 _KNOWN_TRIGGERS = frozenset({"symptom", "syndrome", "profile"})
 
 
-def _triggered(
+def _rule_triggered(
     rule: dict,
     profile: PatientProfile,
     active_atoms: set[str],
@@ -229,18 +212,24 @@ def _triggered(
     不看患者对话原文——文本到原子的判断归 Agent，这里只做集合与字段判断。
     """
     ttype = rule["trigger_type"]
+    triggers = rule.get("triggers") or []
 
     if ttype == "symptom":
-        return bool(set(rule.get("l1_ids") or []) & active_atoms)
+        return any(
+            t["kind"] == "atom" and t["id"] in active_atoms for t in triggers
+        )
 
     if ttype == "syndrome":
-        return bool(syndrome_id and syndrome_id in (rule.get("syndrome_ids") or []))
+        return bool(syndrome_id) and any(
+            t["kind"] == "syndrome" and t["id"] == syndrome_id for t in triggers
+        )
 
     if ttype == "profile":
-        keywords = " ".join(rule.get("normalized") or [])
-        if any(k in " ".join(profile.conditions) for k in rule.get("normalized") or []):
+        normalized = rule.get("normalized") or []
+        if any(k in " ".join(profile.conditions) for k in normalized):
             return True
         # 妊娠/哺乳/经期没有独立的档案列，靠 normalized 关键词与布尔位对应
+        keywords = " ".join(normalized)
         return any(
             getattr(profile, attr)
             for kw, attr in _DEMO_KEYS.items()
@@ -250,37 +239,37 @@ def _triggered(
     return False
 
 
-def _check_symptom_taboo(
-    repo: KnowledgeRepository,
-    formula: Any,
+def _check_taboo_rules(
+    rules: list[dict],
+    raw_names: list[str],
+    recs: dict[str, dict],
     profile: PatientProfile,
     active_atoms: set[str],
     syndrome_id: str,
 ) -> list[tuple[str, str]]:
-    # TB-11（妊娠）由 pregnancy 的独立禁用/慎用清单取代，跳过以免重复报告
-    superseded = {"TB-11"}
     findings: list[tuple[str, str]] = []
-    rules = (repo.meta("safety").get("symptom_taboo") or {}).get("rules") or []
-    for rule in rules:
-        if rule["id"] in superseded:
+    for rule in sorted(rules, key=lambda r: r["rule_id"]):
+        # 妊娠由 pregnancy 的独立清单取代（图上的 superseded_by），跳过以免重复报告
+        if rule.get("superseded_by"):
             continue
         ttype = rule["trigger_type"]
         if ttype not in _KNOWN_TRIGGERS:
             # 静默不触发最难排查：发布包与代码不同步时，这条是唯一线索
             findings.append((
-                "warn", f"{rule['id']} 的 trigger_type={ttype} 未识别，已跳过"
+                "warn",
+                f"{rule['rule_id']} 的 trigger_type={ttype} 未识别，已跳过",
             ))
             continue
-        if not _triggered(rule, profile, active_atoms, syndrome_id):
+        if not _rule_triggered(rule, profile, active_atoms, syndrome_id):
             continue
-        hit = _herbs_in(repo, formula, rule["herbs"])
+        hit = _hit_names(raw_names, recs, rule.get("forbidden") or [])
         if not hit:
             continue
         findings.append((
             "downgrade",
-            f"{rule['id']} 禁忌（{rule['trigger_type']}）："
-            f"{'/'.join(rule['normalized'])}情况下不宜使用：{'、'.join(hit)}。"
-            f"{rule.get('rationale', '')}",
+            f"{rule['rule_id']} 禁忌（{ttype}）："
+            f"{'/'.join(rule.get('normalized') or [])}情况下不宜使用："
+            f"{'、'.join(hit)}。{rule.get('rationale', '')}",
         ))
     return findings
 
@@ -327,7 +316,7 @@ def check_red_flags(
     profile = profile or PatientProfile()
     out: list[RedFlag] = []
 
-    for rf in repo.meta("syndromes").get("red_flags", []):
+    for rf in repo.red_flags():
         excepts = rf.get("except") or []
         hit = [
             k for k in rf.get("keywords") or []
@@ -335,15 +324,15 @@ def check_red_flags(
         ]
         if hit:
             out.append(RedFlag(
-                rule_id=rf["id"],
+                rule_id=rf["rule_id"],
                 text=rf["text"],
                 action=rf["action"],
                 interrupt=rf.get("interrupt", True),
                 hits=tuple(hit),
             ))
-        elif rf["id"] == "RF-06" and profile.age and profile.age > 40:
+        elif rf["rule_id"] == "RF-06" and profile.age and profile.age > 40:
             out.append(RedFlag(
-                rule_id=rf["id"],
+                rule_id=rf["rule_id"],
                 text=rf["text"],
                 action=rf["action"],
                 interrupt=rf.get("interrupt", True),
@@ -364,20 +353,16 @@ def check_formula(
     """四道检查合并结论：任一 block 即不出方，downgrade 则切备选方。"""
     profile = profile or PatientProfile()
     active_atoms = set(active_atoms or ())
-    comp = _composition_canon(repo, formula)
-    records = _herb_records(repo)
+    raw_names = list(dict.fromkeys(_composition(formula)))
+    recs = repo.herb_records(raw_names)
+    names = _canonical_names(raw_names, recs)
 
     findings: list[tuple[str, str]] = []
-    findings += _check_pairs(
-        repo, formula, comp, "incompatibility_18", "十八反", "block"
-    )
-    findings += _check_pairs(
-        repo, formula, comp, "antagonism_19", "十九畏", "block"
-    )
-    findings += _check_profile(repo, formula, profile)
-    findings += _check_toxicity(repo, formula, records)
-    findings += _check_symptom_taboo(
-        repo, formula, profile, active_atoms, syndrome_id
+    findings += _check_pairs(repo.incompatible_pairs(names))
+    findings += _check_pregnancy(profile, raw_names, recs)
+    findings += _check_toxicity(raw_names, recs)
+    findings += _check_taboo_rules(
+        repo.taboo_rules(names), raw_names, recs, profile, active_atoms, syndrome_id
     )
 
     if any(level == "block" for level, _ in findings):

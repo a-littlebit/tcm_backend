@@ -13,7 +13,7 @@ from pathlib import Path
 
 from tcm_inference.bundle import load_bundle
 
-from .repository import build_pattern_list, build_term_index
+from .repository import build_pattern_list
 
 META_FILES = {
     "l1": "knowledge/l1_symptoms.json",
@@ -110,15 +110,8 @@ class InMemoryRepository:
         return {a["id"]: a for a in self.l1()["symptoms"]}
 
     @cached_property
-    def _term_index(self) -> dict[str, list[tuple[str, float]]]:
-        return build_term_index(self.l1(), self.expansions())
-
-    @cached_property
     def _pattern_list(self) -> list[tuple[re.Pattern[str], str]]:
         return build_pattern_list(self.l1(), self.patterns())
-
-    def term_index(self) -> dict[str, list[tuple[str, float]]]:
-        return self._term_index
 
     def pattern_list(self) -> list[tuple[re.Pattern[str], str]]:
         return self._pattern_list

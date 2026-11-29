@@ -37,7 +37,3 @@ def test_atoms_count(repo):
 
 def test_resolve_herb(repo):
     assert repo.resolve_herb("甘草") == "甘草"
-
-
-def test_term_index(repo):
-    assert ("L1-S001", 0.95) in repo.term_index()["胃里堵得慌"]

@@ -40,11 +40,6 @@ def test_atom(repo):
     assert repo.atom("L1-S001")["name"] == "胃脘痞满"
 
 
-def test_term_index_colloquial(repo):
-    bucket = repo.term_index()["胃里堵得慌"]
-    assert ("L1-S001", 0.95) in bucket
-
-
 def test_formulas_for(repo):
     formulas = repo.formulas_for("S-01")
     assert formulas

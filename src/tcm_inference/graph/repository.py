@@ -1,9 +1,8 @@
 """知识仓储协议：在线推理的唯一知识入口。
 
 两种实现共用本模块的索引构造规则（与原型 ``agent/store.py`` 等价）：
-
-- :func:`build_term_index`：正名 1.0、口语/扩词 0.95、L2 术语 0.8，同词按置信度降序；
-- :func:`build_pattern_list`：L1 ``patterns`` 与发布包 ``symptom_patterns`` 一起编译成正则。
+:func:`build_pattern_list` 把 L1 ``patterns`` 与发布包 ``symptom_patterns`` 一起
+编译成正则。
 
 实现方可以是 Neo4j（``neo4j_repo``）或直接读发布包（``memory``）。运行期步骤只依赖
 本协议，不直接触碰 driver 或知识文件。
@@ -75,10 +74,6 @@ class KnowledgeRepository(Protocol):
         """治法语素表文档。"""
         ...
 
-    def term_index(self) -> dict[str, list[tuple[str, float]]]:
-        """``term -> [(atom_id, confidence)]``，同词按置信度降序。"""
-        ...
-
     def pattern_list(self) -> list[tuple[re.Pattern[str], str]]:
         """``(已编译正则, atom_id)``，来自 L1 ``patterns`` 与补充模式。"""
         ...
@@ -86,42 +81,6 @@ class KnowledgeRepository(Protocol):
     def resolve_herb(self, name: str) -> str | None:
         """方剂书写名（含别名/炮制前缀）-> 药材规范名；未收录返回 ``None``。"""
         ...
-
-
-def build_term_index(
-    l1: dict, expansions: dict[str, list[str]]
-) -> dict[str, list[tuple[str, float]]]:
-    """按原型 ``Knowledge.term_index`` 规则构造词表。
-
-    单字词噪声过大不收录；同名同原子的重复项只留一条。
-    """
-    idx: dict[str, list[tuple[str, float]]] = {}
-    known = {s["id"] for s in l1["symptoms"]}
-
-    def add(term: str, atom_id: str, conf: float) -> None:
-        if not term or len(term) < 2:
-            return
-        bucket = idx.setdefault(term, [])
-        if (atom_id, conf) not in bucket:
-            bucket.append((atom_id, conf))
-
-    for s in l1["symptoms"]:
-        add(s["name"], s["id"], 1.0)
-        for c in s.get("colloquial") or []:
-            add(c, s["id"], 0.95)
-        for m in s.get("l2_matches") or []:
-            add(m["term"], s["id"], 0.8)
-            add(m["name"], s["id"], 0.8)
-
-    for atom_id, extra in expansions.items():
-        if atom_id not in known:
-            raise KeyError(f"colloquial_expansions 里的 {atom_id} 不在 L1 原子表中")
-        for term in extra:
-            add(term, atom_id, 0.95)
-
-    for bucket in idx.values():
-        bucket.sort(key=lambda x: -x[1])
-    return idx
 
 
 def build_pattern_list(

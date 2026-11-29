@@ -38,8 +38,6 @@ ATOMS = {
     "L1-P001": _atom("L1-P001", "脉弦", "脉象", "脉形"),
 }
 
-TERM_INDEX = {a["name"]: [(aid, 1.0)] for aid, a in ATOMS.items()}
-
 SYNDROMES = [
     {
         "id": "S-01",
@@ -188,9 +186,6 @@ class FakeRepo:
 
     def treatment_lexemes(self) -> dict:
         return {}
-
-    def term_index(self) -> dict[str, list[tuple[str, float]]]:
-        return TERM_INDEX
 
     def pattern_list(self) -> list:
         return []

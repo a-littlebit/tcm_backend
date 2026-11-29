@@ -50,6 +50,7 @@ ALLOWED_MSGPACK_MODULES = [
     ("tcm_inference.domain.state", "RedFlagHit"),
     ("tcm_inference.domain.evidence", "Evidence"),
     ("tcm_inference.domain.evidence", "Mention"),
+    ("tcm_inference.domain.profile", "PatientProfile"),
     ("tcm_inference.domain.result", "DiagnosisSnapshot"),
     ("tcm_inference.domain.result", "Candidate"),
     ("tcm_inference.domain.result", "EvidenceItem"),

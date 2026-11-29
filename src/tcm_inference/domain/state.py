@@ -3,10 +3,11 @@ from __future__ import annotations
 import uuid
 from enum import StrEnum
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from ..retrieval.ancient import AncientEvidence, AncientHit
 from .evidence import Evidence, Mention
+from .profile import PatientProfile
 from .result import DiagnosisSnapshot, FollowupRequest, Result
 
 
@@ -60,10 +61,12 @@ class InferenceState(BaseModel):
 
     session_id: str
     case_id: str | None = None
-    schema_version: str = "state.v1"
+    schema_version: str = "state.v2"
     knowledge_version: str = ""
     stage: Stage = Stage.CREATED
     text: str = ""
+    # 患者档案（人口学与既往史）。只由 API 层每轮注入，本层不读数据库。
+    profile: PatientProfile = Field(default_factory=PatientProfile)
     clicked: list[str] = []
     evidence: dict[str, Evidence] = {}
     diagnosis: DiagnosisSnapshot | None = None

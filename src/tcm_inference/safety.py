@@ -10,11 +10,14 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
+from .domain.profile import PatientProfile
 from .domain.result import SafetyReport
 from .graph.repository import KnowledgeRepository
+
+__all__ = ["PatientProfile", "RedFlag", "check_formula", "check_red_flags"]
 
 # 人口学关键词，用于既往史/状态的模糊匹配
 _DEMO_KEYS = {
@@ -37,18 +40,6 @@ class RedFlag:
     action: str
     interrupt: bool = True
     hits: tuple[str, ...] = ()
-
-
-@dataclass
-class PatientProfile:
-    """人口学与既往史。安全校验的人口学类规则依赖它。"""
-
-    pregnant: bool = False
-    lactating: bool = False
-    menstruating: bool = False
-    age: int | None = None
-    sex: str = "unknown"
-    conditions: list[str] = field(default_factory=list)
 
 
 # ---- 方剂与药材 ----

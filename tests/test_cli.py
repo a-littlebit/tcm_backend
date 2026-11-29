@@ -28,7 +28,7 @@ def test_version_prints_schema(tmp_path, monkeypatch, capsys) -> None:
     assert cli.main(["version"]) == 0
 
     out = capsys.readouterr().out
-    assert "state_schema=state.v1" in out
+    assert "state_schema=state.v2" in out
     assert "bundle_version=2026.11.23.1" in out
     assert "embed_model=" in out
 

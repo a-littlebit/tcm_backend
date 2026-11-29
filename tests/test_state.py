@@ -76,3 +76,20 @@ def test_other_mention_keeps_stage_and_diagnosis() -> None:
 
     assert after.stage == Stage.NORMALIZED      # 不清阶段
     assert after.diagnosis is None
+
+
+def test_profile_defaults_and_roundtrip() -> None:
+    from tcm_inference.domain.profile import PatientProfile
+
+    state = InferenceState.new("s")
+    assert state.profile.age is None
+    assert state.profile.conditions == []
+
+    after = state.model_copy(update={
+        "profile": PatientProfile(age=41, conditions=["高血压"]),
+    })
+    dumped = after.model_dump()
+    assert dumped["profile"] == {
+        "pregnant": False, "lactating": False, "menstruating": False,
+        "age": 41, "sex": "unknown", "conditions": ["高血压"],
+    }

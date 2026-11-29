@@ -265,6 +265,42 @@ def build(bundle) -> dict:
                 for b in pair.get("b") or []:
                     bucket.append({"herb_a": a, "herb_b": b, "rule_id": pair.get("id", "")})
 
+    # ---- 禁忌规则 / 红线 / 原子组 ----
+    taboo_rows: list[dict] = []
+    forbids_rows: list[dict] = []
+    triggered_atom_rows: list[dict] = []
+    triggered_syndrome_rows: list[dict] = []
+    for rule in safety["symptom_taboo"]["rules"]:
+        taboo_rows.append({
+            "rule_id": rule["id"],
+            "trigger_type": rule["trigger_type"],
+            "normalized": rule.get("normalized") or [],
+            "rationale": rule.get("rationale", ""),
+            # 妊娠由 pregnancy 的独立清单取代，写在数据里而不是代码常量
+            "superseded_by": "pregnancy" if rule["id"] == "TB-11" else None,
+        })
+        for herb in rule.get("herbs") or []:
+            forbids_rows.append({"rule_id": rule["id"], "herb": herb})
+        for atom_id in rule.get("l1_ids") or []:
+            triggered_atom_rows.append({"rule_id": rule["id"], "atom_id": atom_id})
+        for sid_ in rule.get("syndrome_ids") or []:
+            triggered_syndrome_rows.append({"rule_id": rule["id"], "syndrome_id": sid_})
+
+    red_flag_rows = [
+        {"rule_id": rf["id"], "text": rf["text"], "action": rf["action"],
+         "keywords": rf.get("keywords") or [], "interrupt": bool(rf.get("interrupt", True)),
+         "src": rf.get("src", "")}
+        for rf in syn.get("red_flags") or []
+    ]
+
+    group_rows = []
+    groups_rows = []
+    for group_id, g in (syn.get("groups") or {}).items():
+        group_rows.append({"group_id": group_id, "note": g.get("note", "")})
+        for atom_id in g.get("atoms") or []:
+            if atom_id in known_atoms:
+                groups_rows.append({"group_id": group_id, "atom_id": atom_id})
+
     # ---- Meta：原始完整 JSON，保证父类算法逐字复用 ----
     herbs_meta = {k: v for k, v in herbs_doc.items() if k != "name_resolution"}
     meta_rows = [
@@ -281,6 +317,9 @@ def build(bundle) -> dict:
         "formula": _rows(formula_rows, lambda r: r["formula_id"]),
         "source": _rows(source_rows.values(), lambda r: r["source_id"]),
         "guide_formula": _rows(guide_rows, lambda r: r["gf_id"]),
+        "taboo_rule": _rows(taboo_rows, lambda r: r["rule_id"]),
+        "red_flag": _rows(red_flag_rows, lambda r: r["rule_id"]),
+        "atom_group": _rows(group_rows, lambda r: r["group_id"]),
         "meta": _rows(meta_rows, lambda r: r["key"]),
     }
     edges = {
@@ -295,6 +334,11 @@ def build(bundle) -> dict:
                               lambda r: (r["rule_id"], r["herb_a"], r["herb_b"])),
         "antagonizes": _rows(antagon_rows,
                              lambda r: (r["rule_id"], r["herb_a"], r["herb_b"])),
+        "forbids": _rows(forbids_rows, lambda r: (r["rule_id"], r["herb"])),
+        "triggered_atom": _rows(triggered_atom_rows, lambda r: (r["rule_id"], r["atom_id"])),
+        "triggered_syndrome": _rows(
+            triggered_syndrome_rows, lambda r: (r["rule_id"], r["syndrome_id"])),
+        "groups": _rows(groups_rows, lambda r: (r["group_id"], r["atom_id"])),
     }
 
     return {
@@ -307,6 +351,9 @@ def build(bundle) -> dict:
             "formula": len(nodes["formula"]),
             "source": len(nodes["source"]),
             "guide_formula": len(nodes["guide_formula"]),
+            "taboo_rule": len(nodes["taboo_rule"]),
+            "red_flag": len(nodes["red_flag"]),
+            "atom_group": len(nodes["atom_group"]),
             "meta": len(nodes["meta"]),
             "contains": len(edges["contains"]),
             "sourced_from": len(edges["sourced_from"]),
@@ -316,6 +363,10 @@ def build(bundle) -> dict:
             "recommends": len(edges["recommends"]),
             "incompatible": len(edges["incompatible"]),
             "antagonizes": len(edges["antagonizes"]),
+            "forbids": len(edges["forbids"]),
+            "triggered_atom": len(edges["triggered_atom"]),
+            "triggered_syndrome": len(edges["triggered_syndrome"]),
+            "groups": len(edges["groups"]),
             "alias_count": len(resolution),
             "contains_unresolved": unresolved,
         },

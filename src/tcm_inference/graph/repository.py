@@ -1,16 +1,11 @@
 """知识仓储协议：在线推理的唯一知识入口。
 
-两种实现共用本模块的索引构造规则（与原型 ``agent/store.py`` 等价）：
-:func:`build_pattern_list` 把 L1 ``patterns`` 与发布包 ``symptom_patterns`` 一起
-编译成正则。
-
 实现方可以是 Neo4j（``neo4j_repo``）或直接读发布包（``memory``）。运行期步骤只依赖
 本协议，不直接触碰 driver 或知识文件。
 """
 
 from __future__ import annotations
 
-import re
 from typing import Protocol, runtime_checkable
 
 
@@ -62,38 +57,14 @@ class KnowledgeRepository(Protocol):
         """口语扩词：``atom_id -> [term, ...]``。"""
         ...
 
-    def patterns(self) -> list[dict]:
-        """补充正则模式原始条目（``atom`` / ``regex`` / ``why``）。"""
-        ...
+    def modifier_atoms(self) -> list[str]:
+        """修饰类原子的 atom_id（诱因/时间/频次/程度/性质的变体表述）。
 
-    def function_map(self) -> dict:
-        """证型 -> 功效/锚点映射文档。"""
-        ...
-
-    def treatment_lexemes(self) -> dict:
-        """治法语素表文档。"""
-        ...
-
-    def pattern_list(self) -> list[tuple[re.Pattern[str], str]]:
-        """``(已编译正则, atom_id)``，来自 L1 ``patterns`` 与补充模式。"""
+        导入时已压成原子上的 ``modifier`` 布尔属性：正则本身没有匹配方，
+        运行期只需要「哪些原子是修饰语」这一件事。
+        """
         ...
 
     def resolve_herb(self, name: str) -> str | None:
         """方剂书写名（含别名/炮制前缀）-> 药材规范名；未收录返回 ``None``。"""
         ...
-
-
-def build_pattern_list(
-    l1: dict, patterns: list[dict]
-) -> list[tuple[re.Pattern[str], str]]:
-    """编译 L1 ``patterns`` 与补充模式，顺序与原型的 ``pattern_index`` 一致。"""
-    known = {s["id"] for s in l1["symptoms"]}
-    out: list[tuple[re.Pattern[str], str]] = []
-    for s in l1["symptoms"]:
-        for p in s.get("patterns") or []:
-            out.append((re.compile(p), s["id"]))
-    for item in patterns:
-        if item["atom"] not in known:
-            raise KeyError(f"symptom_patterns 里的 {item['atom']} 不在 L1 原子表中")
-        out.append((re.compile(item["regex"]), item["atom"]))
-    return out

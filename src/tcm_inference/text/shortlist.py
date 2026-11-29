@@ -48,18 +48,13 @@ def _atoms(repo: KnowledgeRepository) -> list[dict]:
 
 
 def _modifier_names(repo: KnowledgeRepository) -> list[str]:
-    """修饰类原子：``pattern_list`` 里出现过的原子，反查名称。
+    """修饰类原子：读原子上的 ``modifier`` 标记，反查名称。
 
-    只保留问诊原子（``L1-S*``）中的名称，避免把非短清单原子带进结果；
-    重复的 atom_id 只取一次，顺序按 pattern_list。
+    只保留问诊原子（``L1-S*``）中的名称，避免把非短清单原子带进结果。
     """
     known = {a["name"] for a in _atoms(repo)}
     out: list[str] = []
-    seen: set[str] = set()
-    for _pattern, atom_id in repo.pattern_list():
-        if atom_id in seen:
-            continue
-        seen.add(atom_id)
+    for atom_id in repo.modifier_atoms():
         name = repo.atom(atom_id)["name"]
         if name in known:
             out.append(name)

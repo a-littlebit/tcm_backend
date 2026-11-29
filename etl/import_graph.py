@@ -99,13 +99,6 @@ EDGE_QUERIES = {
     """,
 }
 
-# 八份运行期知识 Meta：后三份原型未写入图，payload 直接取包内 JSON 原文。
-EXTRA_META = {
-    "expansions": "knowledge/colloquial_expansions.json",
-    "patterns": "knowledge/symptom_patterns.json",
-    "treatment_lexemes": "knowledge/treatment_lexemes.json",
-}
-
 CONSTRAINTS = [
     "CREATE CONSTRAINT tcm_formula_id IF NOT EXISTS ON (f:TCM_Formula) ASSERT f.formula_id IS UNIQUE",
     "CREATE CONSTRAINT tcm_herb_name IF NOT EXISTS ON (h:TCM_Herb) ASSERT h.name IS UNIQUE",
@@ -232,15 +225,6 @@ def import_bundle(bundle: Bundle, settings: Settings) -> dict:
                      "SET n += row")
             for rows in _batched(snap["nodes"][name]):
                 db.run(query, rows=rows)
-
-        extra_meta = [
-            {"key": key,
-             "payload": bundle.path(rel).read_text(encoding="utf-8")}
-            for key, rel in EXTRA_META.items()
-        ]
-        for rows in _batched(extra_meta):
-            db.run("UNWIND $rows AS row MERGE (m:TCM_Meta {key: row.key}) "
-                   "SET m.payload = row.payload", rows=rows)
 
         for name, query in EDGE_QUERIES.items():
             for rows in _batched(snap["edges"][name]):

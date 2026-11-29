@@ -11,28 +11,24 @@ session 连跑会触发 ``InvalidBookmark``，所以每条语句独立开 sessio
 from __future__ import annotations
 
 import json
-import re
 from functools import cached_property
 
 from neo4j import GraphDatabase
 
 from tcm_inference.config import Settings
 
-from .repository import build_pattern_list
 
 # 运行期必需的知识 Meta；另需一条 ``bundle_version``。
-META_KEYS = (
-    "l1",
-    "syndromes",
-    "safety",
-    "herbs",
-    "expansions",
-    "patterns",
-    "function_map",
-    "treatment_lexemes",
-)
+META_KEYS = ("l1", "syndromes", "safety", "herbs")
 
 META_QUERY = "MATCH (m:TCM_Meta) RETURN m.key AS key, m.payload AS payload"
+
+MODIFIER_ATOMS_QUERY = """
+    MATCH (a:TCM_Atom)
+    WHERE a.modifier = true
+    RETURN a.atom_id AS atom_id
+    ORDER BY a.atom_id
+"""
 
 RESOLVE_HERB_QUERY = """
     MATCH (h:TCM_Herb)
@@ -132,17 +128,9 @@ class Neo4jRepository:
     def safety(self) -> dict:
         return self.meta("safety")
 
-    def expansions(self) -> dict[str, list[str]]:
-        return self.meta("expansions").get("atoms") or {}
-
-    def patterns(self) -> list[dict]:
-        return self.meta("patterns").get("patterns") or []
-
-    def function_map(self) -> dict:
-        return self.meta("function_map")
-
-    def treatment_lexemes(self) -> dict:
-        return self.meta("treatment_lexemes")
+    def modifier_atoms(self) -> list[str]:
+        # 修饰标记是原子节点上的布尔属性，见 etl/snapshot.py。
+        return [row["atom_id"] for row in self._read(MODIFIER_ATOMS_QUERY)]
 
     # ---- 索引 ----
     @cached_property
@@ -152,13 +140,6 @@ class Neo4jRepository:
     @cached_property
     def _atom_index(self) -> dict[str, dict]:
         return {a["id"]: a for a in self.l1()["symptoms"]}
-
-    @cached_property
-    def _pattern_list(self) -> list[tuple[re.Pattern[str], str]]:
-        return build_pattern_list(self.l1(), self.patterns())
-
-    def pattern_list(self) -> list[tuple[re.Pattern[str], str]]:
-        return self._pattern_list
 
     # ---- 药材归一（按需 Cypher）----
     def resolve_herb(self, name: str) -> str | None:

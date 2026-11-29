@@ -26,6 +26,7 @@ SOURCES = {
     "knowledge/herb_properties.json": "knowledge/herb_properties.json",
     "knowledge/safety_rules.json": "knowledge/safety_rules.json",
     "knowledge/syndrome_function_map.json": "knowledge/syndrome_function_map.json",
+    "knowledge/symptom_patterns.json": "knowledge/symptom_patterns.json",
     "corpus/corpus.jsonl": "corpus/corpus.jsonl",
     "index/ancient_index.json": "index/ancient_index.json",
 }
@@ -98,6 +99,7 @@ def build(bundle) -> dict:
     herbs_doc = _load(bundle, "knowledge/herb_properties.json")
     safety = _load(bundle, "knowledge/safety_rules.json")
     fmap = _load(bundle, "knowledge/syndrome_function_map.json")
+    patterns_doc = _load(bundle, "knowledge/symptom_patterns.json")
     corpus = _load(bundle, "corpus/corpus.jsonl")
     # 古籍离线索引已废弃：没有它就不产 TCM_MATCHES / TCM_CANDIDATE_FOR 边，
     # 古籍推荐改由在线向量召回承担。
@@ -171,10 +173,17 @@ def build(bundle) -> dict:
             "anchors": m["anchors"], "exclude": m.get("exclude", []),
         })
 
+    # 修饰类原子：L1 自带 patterns 的 + symptom_patterns 补充到的。运行期只需要
+    # 「哪些原子是修饰语」这一个事实，正则本身没有匹配方，所以在导入时压成一个布尔
+    # 属性落到原子上，不再把整份正则表存进 Meta。
+    modifier_ids = {a["id"] for a in l1["symptoms"] if a.get("patterns")}
+    modifier_ids |= {p["atom"] for p in patterns_doc.get("patterns") or []}
+
     atom_rows = []
     for a in l1["symptoms"]:
         row = {k: v for k, v in a.items() if k != "id"}
         row["atom_id"] = a["id"]
+        row["modifier"] = a["id"] in modifier_ids
         atom_rows.append(row)
 
     known_atoms = {a["id"] for a in l1["symptoms"]}
@@ -263,7 +272,6 @@ def build(bundle) -> dict:
         {"key": "syndromes", "payload": _json_preserve(syn)},
         {"key": "safety", "payload": _json_preserve(safety)},
         {"key": "herbs", "payload": _json_preserve(herbs_meta)},
-        {"key": "function_map", "payload": _json_preserve(fmap)},
     ]
 
     nodes = {

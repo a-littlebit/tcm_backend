@@ -14,8 +14,8 @@ class StubRepo:
     def atom(self, atom_id: str) -> dict:
         return self._atoms[atom_id]
 
-    def pattern_list(self) -> list:
-        return [("", atom_id) for atom_id in self._modifiers]
+    def modifier_atoms(self) -> list[str]:
+        return list(self._modifiers)
 
 
 class FakeEmbedder:

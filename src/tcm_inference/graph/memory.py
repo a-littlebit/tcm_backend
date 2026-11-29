@@ -7,23 +7,17 @@
 from __future__ import annotations
 
 import json
-import re
 from functools import cached_property
 from pathlib import Path
 
 from tcm_inference.bundle import load_bundle
 
-from .repository import build_pattern_list
 
 META_FILES = {
     "l1": "knowledge/l1_symptoms.json",
     "syndromes": "knowledge/syndromes.json",
     "safety": "knowledge/safety_rules.json",
     "herbs": "knowledge/herb_properties.json",
-    "expansions": "knowledge/colloquial_expansions.json",
-    "patterns": "knowledge/symptom_patterns.json",
-    "function_map": "knowledge/syndrome_function_map.json",
-    "treatment_lexemes": "knowledge/treatment_lexemes.json",
 }
 
 
@@ -88,17 +82,8 @@ class InMemoryRepository:
     def safety(self) -> dict:
         return self.meta("safety")
 
-    def expansions(self) -> dict[str, list[str]]:
-        return self.meta("expansions").get("atoms") or {}
-
-    def patterns(self) -> list[dict]:
-        return self.meta("patterns").get("patterns") or []
-
-    def function_map(self) -> dict:
-        return self.meta("function_map")
-
-    def treatment_lexemes(self) -> dict:
-        return self.meta("treatment_lexemes")
+    def modifier_atoms(self) -> list[str]:
+        return [aid for aid, rec in self._atom_index.items() if rec.get("modifier")]
 
     # ---- 索引 ----
     @cached_property
@@ -108,13 +93,6 @@ class InMemoryRepository:
     @cached_property
     def _atom_index(self) -> dict[str, dict]:
         return {a["id"]: a for a in self.l1()["symptoms"]}
-
-    @cached_property
-    def _pattern_list(self) -> list[tuple[re.Pattern[str], str]]:
-        return build_pattern_list(self.l1(), self.patterns())
-
-    def pattern_list(self) -> list[tuple[re.Pattern[str], str]]:
-        return self._pattern_list
 
     # ---- 药材归一（内存索引）----
     @cached_property

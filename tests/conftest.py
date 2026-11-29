@@ -175,19 +175,11 @@ class FakeRepo:
     def safety(self) -> dict:
         return SAFETY
 
-    def expansions(self) -> dict[str, list[str]]:
-        return {}
 
     def patterns(self) -> list[dict]:
         return []
 
-    def function_map(self) -> dict:
-        return {}
-
-    def treatment_lexemes(self) -> dict:
-        return {}
-
-    def pattern_list(self) -> list:
+    def modifier_atoms(self) -> list[str]:
         return []
 
     def resolve_herb(self, name: str) -> str | None:

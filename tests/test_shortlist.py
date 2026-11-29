@@ -1,6 +1,6 @@
 """短清单召回（BM25 字面 + 可注入语义 + 修饰常驻）的机制锁定。
 
-用最小 FakeRepo 提供 atoms / atom / pattern_list，FakeEmbedder 返回按字符
+用最小 FakeRepo 提供 atoms / atom / modifier_atoms，FakeEmbedder 返回按字符
 分桶的确定性向量。锁定的行为：
 - 口语说法能把问诊原子排到首位；
 - 单字组成的查询不成 2-gram，字面返回空；
@@ -11,7 +11,6 @@
 from __future__ import annotations
 
 import math
-import re
 
 from tcm_inference.text.shortlist import (
     K_CLAUSE,
@@ -58,9 +57,9 @@ ATOMS = [
 class FakeRepo:
     """只实现 shortlist 需要的三个仓储方法。"""
 
-    def __init__(self, atoms=ATOMS, patterns=()):
+    def __init__(self, atoms=ATOMS, modifiers=()):
         self._atoms = {a["id"]: a for a in atoms}
-        self._patterns = list(patterns)
+        self._modifiers = list(modifiers)
 
     def atoms(self) -> dict[str, dict]:
         return self._atoms
@@ -68,8 +67,8 @@ class FakeRepo:
     def atom(self, atom_id: str) -> dict:
         return self._atoms[atom_id]
 
-    def pattern_list(self):
-        return self._patterns
+    def modifier_atoms(self) -> list[str]:
+        return list(self._modifiers)
 
 
 class FakeEmbedder:
@@ -91,13 +90,8 @@ class FakeEmbedder:
 
 
 def make_repo() -> FakeRepo:
-    patterns = [
-        (re.compile(r"遇冷|受凉|着凉"), "L1-S003"),
-        (re.compile(r"生气|着急|紧张"), "L1-S004"),
-        # 重复的 atom 只应常驻一次
-        (re.compile(r"遇冷"), "L1-S003"),
-    ]
-    return FakeRepo(patterns=patterns)
+    # 导出时已按 atom_id 去重（图里一个原子只有一个 modifier 标记）
+    return FakeRepo(modifiers=("L1-S003", "L1-S004"))
 
 
 def _cosine(a: list[float], b: list[float]) -> float:

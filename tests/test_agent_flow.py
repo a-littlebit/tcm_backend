@@ -261,12 +261,10 @@ def test_agent_removes_its_own_evidence(fake_deps) -> None:
     store.close()
 
 
-def test_unknown_symptom_becomes_mention(fake_deps) -> None:
+def test_other_mention_flow(fake_deps) -> None:
     llm = FakeLLM([
-        tool("add_symptoms", items=[
-            {"name": "心里发慌", "raw": "心里发慌"},
-            {"name": "胃脘隐痛"},
-        ]),
+        tool("record_other_mention", text="心里发慌"),
+        tool("add_symptoms", items=[{"name": "胃脘隐痛"}]),
         say("记下了"),
     ])
     store = _store(fake_deps, llm)
@@ -277,7 +275,7 @@ def test_unknown_symptom_becomes_mention(fake_deps) -> None:
 
     assert [m.text for m in view.other_mentions] == ["心里发慌"]
     assert "L1-X-OTHER" not in {e.atom_id for e in view.evidence}
-    # 库外表述不参与辨证：证据里只剩 L1-S001，判据里不会出现它
+    # 库外表述不参与辨证：证据里只剩 L1-S001
     assert session.values()["inference"].active_ids() == {"L1-S001"}
     store.close()
 

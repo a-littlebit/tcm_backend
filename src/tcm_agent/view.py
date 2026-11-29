@@ -48,8 +48,8 @@ class EvidenceView(BaseModel):
 
 
 class MentionView(BaseModel):
+    mention_id: str
     text: str
-    source: str = "agent"
     turn: int = 0
 
 
@@ -270,7 +270,7 @@ def from_state(state: AgentState, deps: Any) -> SessionView:
         messages=_messages(state),
         evidence=_evidence(state, deps.repo),
         other_mentions=[
-            MentionView(text=m.text, turn=m.turn)
+            MentionView(mention_id=m.mention_id, text=m.text, turn=m.turn)
             for m in inference.other_mentions
         ],
         diagnosis=_diagnosis(state, deps),

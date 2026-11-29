@@ -27,10 +27,8 @@ VIEW_KEYS = {
 @pytest.fixture
 def store(fake_deps):
     llm = FakeLLM([
-        tool("add_symptoms", items=[
-            {"name": "胃脘隐痛", "raw": "胃隐隐作痛"},
-            {"name": "心里发慌"},
-        ]),
+        tool("add_symptoms", items=[{"name": "胃脘隐痛", "raw": "胃隐隐作痛"}]),
+        tool("record_other_mention", text="心里发慌"),
         tool("diagnose"),
         say("还需要问几个问题"),
     ])
@@ -63,7 +61,9 @@ def test_view_has_contract_keys(store) -> None:
 def test_view_folds_tool_calls_into_messages(store) -> None:
     messages = store.snapshot_of("s1").messages
 
-    assert [m.role for m in messages] == ["user", "assistant", "assistant", "assistant"]
+    assert [m.role for m in messages] == [
+        "user", "assistant", "assistant", "assistant", "assistant",
+    ]
     assert messages[0].content == "胃隐隐作痛"
     assert messages[1].tool_calls[0].name == "add_symptoms"
     assert messages[1].tool_calls[0].ok is True

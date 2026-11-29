@@ -54,8 +54,8 @@ def symptom_hits(state: Any, repo: Any) -> list:
     两类证据在这里被剔除，且**不参与任何判据打分**：
 
     - ``status != active``：被 Agent/医生删掉的症状只留痕，不再算数；
-    - 知识库里没有的原子（``L1-X-OTHER`` 伪原子及其它未知 id）：库外症状
-      只用于红旗扫描，判据无法给它们打分，也不能因为查不到名称而抛错。
+    - 知识库里没有的原子（历史脏数据）：库外症状已改走 ``other_mentions``，
+      判据无法给它们打分，也不能因为查不到名称而抛错。
     """
     from ..text.types import SymptomHit
 

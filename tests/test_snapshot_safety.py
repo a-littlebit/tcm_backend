@@ -4,6 +4,7 @@
 库外名」估的，包内实际是 175 条（28 条指向 22 个库外名，其中一个经
 ``name_resolution`` 的别名仍能连上）。
 """
+import json
 from pathlib import Path
 
 import pytest
@@ -45,3 +46,32 @@ def test_red_flags_and_groups_are_projected(snap):
     assert len(snap["nodes"]["red_flag"]) == 12
     assert len(snap["nodes"]["atom_group"]) >= 2
     assert snap["edges"]["groups"], "原子组必须有连边"
+
+
+def test_herb_pregnancy_and_processing(snap):
+    by_name = {r["name"]: r for r in snap["nodes"]["herb"]}
+    assert by_name["附子"]["pregnancy"] == "caution"
+    assert by_name["大黄"]["pregnancy"] == "caution"
+    assert by_name["巴豆"]["pregnancy"] == "forbidden"
+    # 清单是 40 / 35 条，但 8 个禁药名与 2 个慎药名库内没有对应药材，且
+    # 川乌/草乌、牡丹皮/附子/肉桂 在清单里各出现两次；落到节点上只剩 30 / 30。
+    assert sum(1 for r in snap["nodes"]["herb"] if r.get("pregnancy") == "forbidden") == 30
+    assert sum(1 for r in snap["nodes"]["herb"] if r.get("pregnancy") == "caution") == 30
+    assert by_name["附子"]["processing"].startswith("须先煎")
+    assert by_name["甘草"].get("processing") is None
+
+
+def test_syndrome_carries_sources(snap):
+    rows = snap["nodes"]["syndrome"]
+    assert all("sources" in r for r in rows)
+    docs = {d["doc"] for r in rows for d in json.loads(r["sources"])}
+    assert "WFCMS-FD" in docs
+
+
+def test_guide_formula_carries_type(snap):
+    rows = snap["nodes"]["guide_formula"]
+    assert all(r["type"] == "汤剂" for r in rows)
+    assert all(isinstance(json.loads(r["modifications"]), list) for r in rows)
+    assert any(json.loads(r["modifications"]) for r in rows)
+    assert all({"safety_note", "src"} <= r.keys() for r in rows)
+    assert all(r["src"] for r in rows)

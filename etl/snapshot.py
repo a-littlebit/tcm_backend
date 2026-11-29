@@ -154,10 +154,20 @@ def build(bundle) -> dict:
     for alias, canon in resolution.items():
         if canon in aliases_by_herb:
             aliases_by_herb[canon].add(alias)
+
+    # 妊娠清单里可能出现「制川乌」「制草乌」这类炮制写法，先归一到药材规范名，
+    # 否则节点上永远挂不上。
+    preg_forbidden = {resolution.get(h, h) for h in safety["pregnancy"]["forbidden"]["herbs"]}
+    preg_caution = {resolution.get(h, h) for h in safety["pregnancy"]["caution"]["herbs"]}
+    processing = (safety.get("toxicity_policy") or {}).get("special_processing") or {}
+
     herb_rows = []
     for h in herbs:
         row = {k: v for k, v in h.items() if k != "aliases"}
         row["aliases"] = sorted(aliases_by_herb[h["name"]])
+        row["pregnancy"] = ("forbidden" if h["name"] in preg_forbidden
+                            else "caution" if h["name"] in preg_caution else None)
+        row["processing"] = processing.get(h["name"])
         herb_rows.append(row)
 
     # ---- 证型 / 原子 / 指南方 ----
@@ -169,6 +179,8 @@ def build(bundle) -> dict:
             "treatment_principle": s["treatment_principle"],
             "primary": s["primary"], "secondary": s["secondary"],
             "tongue": s["tongue"], "pulse": s["pulse"],
+            # Neo4j 属性不支持嵌套 map，与 primary/secondary 一样存 JSON 文本。
+            "sources": json.dumps(s.get("sources") or [], ensure_ascii=False),
             "treatment": m["treatment"], "manifestations": m["manifestations"],
             "anchors": m["anchors"], "exclude": m.get("exclude", []),
         })
@@ -219,6 +231,12 @@ def build(bundle) -> dict:
             gfid = sid(f"{s['id']}|{f['name']}")
             guide_rows.append({
                 "gf_id": gfid, "syndrome_id": s["id"], "name": f["name"],
+                # type 供 formulas_for 的 WHERE 过滤；modifications 是嵌套 list，
+                # 与 sources 同理序列化成 JSON 文本。
+                "type": f.get("type", ""),
+                "modifications": json.dumps(f.get("modifications") or [], ensure_ascii=False),
+                "safety_note": f.get("safety_note", ""),
+                "src": f.get("src", ""),
                 "evidence": f.get("evidence", ""), "strength": f.get("strength", ""),
                 "enabled": str(f.get("enabled", "True")),
                 "composition": comp, "dosage": f.get("dosage", ""),

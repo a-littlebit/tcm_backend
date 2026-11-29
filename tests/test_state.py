@@ -47,3 +47,32 @@ def test_evidence_change_clears_ancient_views() -> None:
 
     assert after.ancient_seen == {}
     assert after.ancient_selected == ()
+
+
+def test_other_mention_roundtrip() -> None:
+    state = InferenceState.new("s").with_other_mention("心里发慌", turn=2)
+    mention = state.other_mentions[0]
+
+    assert mention.text == "心里发慌"
+    assert mention.turn == 2
+    assert len(mention.mention_id) == 8
+    assert state.mention_texts() == ["心里发慌"]
+    assert "L1-X-OTHER" not in state.evidence
+
+
+def test_without_mention_removes_by_id() -> None:
+    state = InferenceState.new("s").with_other_mention("心里发慌")
+    mention_id = state.other_mentions[0].mention_id
+
+    after = state.without_mention(mention_id)
+
+    assert after.other_mentions == ()
+    assert after.mention_texts() == []
+
+
+def test_other_mention_keeps_stage_and_diagnosis() -> None:
+    state = InferenceState.new("s").model_copy(update={"stage": Stage.NORMALIZED})
+    after = state.with_other_mention("心里发慌")
+
+    assert after.stage == Stage.NORMALIZED      # 不清阶段
+    assert after.diagnosis is None

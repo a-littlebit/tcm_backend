@@ -74,7 +74,7 @@ def _merge_one(
         text = (item.name or item.raw or "").strip()
         if not text:
             raise ToolError("empty_item", "症状项既没有 atom_id 也没有 name")
-        return state.with_mention(text, source="agent", turn=turn), "other", text
+        return state.with_other_mention(text, turn=turn), "other", text
 
     existing = state.evidence.get(atom_id)
     if existing is not None and existing.active and existing.source != "agent":

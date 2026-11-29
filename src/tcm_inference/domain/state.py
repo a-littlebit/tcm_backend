@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import uuid
 from enum import StrEnum
 
 from pydantic import BaseModel
 
 from ..retrieval.ancient import AncientEvidence, AncientHit
-from .evidence import PSEUDO_ATOM_ID, Evidence, Mention
+from .evidence import Evidence, Mention
 from .result import DiagnosisSnapshot, FollowupRequest, Result
 
 
@@ -73,6 +74,8 @@ class InferenceState(BaseModel):
     ancient_seen: dict[str, AncientHit] = {}
     # Agent 选中的方（≤5），与检索解耦：再检索不会冲掉它
     ancient_selected: tuple[AncientHit, ...] = ()
+    # 对不上知识库原子的患者原话，只参与红旗扫描与留档
+    other_mentions: tuple[Mention, ...] = ()
     red_flags: list[RedFlagHit] = []
     audit: list[AuditEvent] = []
 
@@ -92,13 +95,8 @@ class InferenceState(BaseModel):
         return {aid for aid, ev in self.evidence.items() if ev.active}
 
     def mention_texts(self) -> list[str]:
-        """库外症状的原文，供红旗文本扫描。"""
-        return [
-            m.text
-            for ev in self.evidence.values()
-            if ev.atom_id == PSEUDO_ATOM_ID
-            for m in ev.mentions
-        ]
+        """库外表述的原文，供红旗扫描与上下文展示。"""
+        return [m.text for m in self.other_mentions]
 
     def red_flag_text(self) -> str:
         """红旗扫描文本：自述 + 每条证据原始表述 + 库外提及。
@@ -110,7 +108,7 @@ class InferenceState(BaseModel):
         for ev in self.active_evidence().values():
             if ev.raw:
                 parts.append(ev.raw)
-            parts.extend(m.text for m in ev.mentions)
+        parts.extend(self.mention_texts())
         return "\n".join(p for p in parts if p and p.strip())
 
     def with_evidence(self, e: Evidence) -> InferenceState:
@@ -132,20 +130,28 @@ class InferenceState(BaseModel):
             }
         )
 
-    def with_mention(
-        self, text: str, source: str = "agent", turn: int = 0
-    ) -> InferenceState:
-        """把一句库外表述并入伪原子（累积 mentions，不新增证据条目）。"""
-        existing = self.evidence.get(PSEUDO_ATOM_ID)
-        if existing is None:
-            return self.with_evidence(Evidence(
-                atom_id=PSEUDO_ATOM_ID,
-                source=source,  # type: ignore[arg-type]
-                confidence=1.0,
-                mentions=[Mention(text=text, source=source, turn=turn)],  # type: ignore[arg-type]
-            ))
-        merged = existing.model_copy(update={
-            "mentions": existing.mentions
-            + [Mention(text=text, source=source, turn=turn)],  # type: ignore[arg-type]
+    def with_other_mention(self, text: str, turn: int = 0) -> InferenceState:
+        """追加一条库外表述。
+
+        只碰 ``other_mentions`` 与 audit：它不参与判据，清下游结论只会让 Agent
+        白跑一次 diagnose。
+        """
+        mention = Mention(mention_id=uuid.uuid4().hex[:8], text=text, turn=turn)
+        return self.model_copy(update={
+            "other_mentions": self.other_mentions + (mention,),
+            "audit": self.audit + [AuditEvent(
+                step="ingest", reason="other_mention", detail=mention.mention_id
+            )],
         })
-        return self.with_evidence(merged)
+
+    def without_mention(self, mention_id: str) -> InferenceState:
+        """按 id 删除；不存在时原样返回，由工具层判错。"""
+        kept = tuple(m for m in self.other_mentions if m.mention_id != mention_id)
+        if len(kept) == len(self.other_mentions):
+            return self
+        return self.model_copy(update={
+            "other_mentions": kept,
+            "audit": self.audit + [AuditEvent(
+                step="ingest", reason="mention_forgot", detail=mention_id
+            )],
+        })

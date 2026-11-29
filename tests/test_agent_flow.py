@@ -276,9 +276,9 @@ def test_unknown_symptom_becomes_mention(fake_deps) -> None:
     view = session.snapshot()
 
     assert [m.text for m in view.other_mentions] == ["心里发慌"]
-    assert "L1-X-OTHER" in {e.atom_id for e in view.evidence}
-    # 库外症状不参与辨证：只剩 L1-S001，判据里不会出现它
-    assert session.values()["inference"].active_ids() >= {"L1-X-OTHER"}
+    assert "L1-X-OTHER" not in {e.atom_id for e in view.evidence}
+    # 库外表述不参与辨证：证据里只剩 L1-S001，判据里不会出现它
+    assert session.values()["inference"].active_ids() == {"L1-S001"}
     store.close()
 
 

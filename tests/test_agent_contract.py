@@ -75,7 +75,7 @@ def test_view_reports_other_mentions(store) -> None:
     view = store.snapshot_of("s1")
 
     assert [m.text for m in view.other_mentions] == ["心里发慌"]
-    assert "L1-X-OTHER" in {e.atom_id for e in view.evidence}
+    assert {e.atom_id for e in view.evidence} == {"L1-S001"}
 
 
 def test_view_keeps_removed_evidence_visible(store) -> None:

@@ -15,7 +15,6 @@ from typing import Any
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from pydantic import BaseModel, Field
 
-from tcm_inference.domain.evidence import PSEUDO_ATOM_ID
 from tcm_inference.domain.result import DiagnosisSnapshot
 from tcm_inference.domain.state import Stage
 from tcm_inference.steps.base import FollowupRequest, Result
@@ -147,27 +146,20 @@ def _messages(state: AgentState) -> list[MessageView]:
     return out
 
 
-def _evidence(state: AgentState, repo: Any) -> tuple[list[EvidenceView], list[MentionView]]:
+def _evidence(state: AgentState, repo: Any) -> list[EvidenceView]:
     atoms = repo.atoms()
-    rows: list[EvidenceView] = []
-    mentions: list[MentionView] = []
-    for atom_id, ev in state["inference"].evidence.items():
-        record = atoms.get(atom_id)
-        rows.append(EvidenceView(
+    return [
+        EvidenceView(
             atom_id=atom_id,
-            name=record["name"] if record else atom_id,
+            name=atoms[atom_id]["name"] if atom_id in atoms else atom_id,
             source=ev.source,
             confidence=ev.confidence,
             raw=ev.raw,
             status=ev.status,
             raw_payload_ref=ev.raw_payload_ref,
-        ))
-        if atom_id == PSEUDO_ATOM_ID:
-            mentions.extend(
-                MentionView(text=m.text, source=m.source, turn=m.turn)
-                for m in ev.mentions
-            )
-    return rows, mentions
+        )
+        for atom_id, ev in state["inference"].evidence.items()
+    ]
 
 
 def _diagnosis(state: AgentState, deps: Any) -> DiagnosisView:
@@ -269,7 +261,6 @@ def _ancient(state: AgentState) -> list[AncientView]:
 
 def from_state(state: AgentState, deps: Any) -> SessionView:
     inference = state["inference"]
-    evidence, mentions = _evidence(state, deps.repo)
     return SessionView(
         session_id=inference.session_id,
         stage=inference.stage.value,
@@ -277,8 +268,11 @@ def from_state(state: AgentState, deps: Any) -> SessionView:
         active_run=state.get("active_run"),
         frozen=inference.stage in FROZEN_STAGES,
         messages=_messages(state),
-        evidence=evidence,
-        other_mentions=mentions,
+        evidence=_evidence(state, deps.repo),
+        other_mentions=[
+            MentionView(text=m.text, turn=m.turn)
+            for m in inference.other_mentions
+        ],
         diagnosis=_diagnosis(state, deps),
         followup=_followup(state),
         formulas=_formulas(state),

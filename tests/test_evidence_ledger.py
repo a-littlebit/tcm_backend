@@ -1,12 +1,12 @@
-"""证据账本：删除留痕、库外伪原子、证据变更的失效口径。
+"""证据账本：删除留痕、库外表述、证据变更的失效口径。
 
-Agent 层要能「删自己加的症状」而不丢留痕、也要能让库外症状参与红旗却不
+Agent 层要能「删自己加的症状」而不丢留痕、也要能让库外表述参与红旗却不
 参与判据。这两件事都由状态层保证，所以在这里直接锁死语义。
 """
 
 from __future__ import annotations
 
-from tcm_inference.domain.evidence import PSEUDO_ATOM_ID, Evidence
+from tcm_inference.domain.evidence import Evidence
 from tcm_inference.domain.state import InferenceState, Stage
 from tcm_inference.steps import diagnose, formulas, ingest
 from tcm_inference.steps.base import StepNotReady, symptom_hits
@@ -72,39 +72,39 @@ def test_removed_evidence_is_not_revived_by_same_atom_write(fake_deps) -> None:
     assert "L1-S004" not in again.active_ids()
 
 
-# ---- 库外伪原子 ----
+# ---- 库外表述 ----
 
 
-def test_pseudo_atom_is_skipped_by_hits_and_scoring(fake_deps) -> None:
+def test_other_mention_is_not_a_symptom_hit(fake_deps) -> None:
     state = InferenceState.new("s").with_evidence(
         Evidence(atom_id="L1-S001", source="agent", confidence=1.0)
     )
-    state = state.with_mention("心里发慌")
+    state = state.with_other_mention("心里发慌")
 
     hits = symptom_hits(state, fake_deps.repo)
 
     assert [h.atom_id for h in hits] == ["L1-S001"]
-    assert PSEUDO_ATOM_ID in state.active_ids()  # 仍在账上，只是不参与打分
+    assert state.mention_texts() == ["心里发慌"]  # 只在状态字段里，不占证据条目
 
 
-def test_pseudo_atom_alone_cannot_diagnose(fake_deps) -> None:
-    state = InferenceState.new("s").with_mention("心里发慌")
+def test_other_mention_alone_cannot_diagnose(fake_deps) -> None:
+    state = InferenceState.new("s").with_other_mention("心里发慌")
 
     try:
         diagnose.run(state, fake_deps)
     except StepNotReady as exc:
         assert exc.code == "no_evidence"
     else:  # pragma: no cover - 保护性断言
-        raise AssertionError("库外症状不应支撑辨证")
+        raise AssertionError("库外表述不应支撑辨证")
 
 
-def test_mentions_accumulate_into_one_entry(fake_deps) -> None:
-    state = InferenceState.new("s").with_mention("心里发慌")
-    state = state.with_mention("睡着出汗")
+def test_mentions_keep_each_own_id(fake_deps) -> None:
+    state = InferenceState.new("s").with_other_mention("心里发慌")
+    state = state.with_other_mention("睡着出汗")
 
-    entry = state.evidence[PSEUDO_ATOM_ID]
-    assert [m.text for m in entry.mentions] == ["心里发慌", "睡着出汗"]
     assert state.mention_texts() == ["心里发慌", "睡着出汗"]
+    ids = [m.mention_id for m in state.other_mentions]
+    assert len(set(ids)) == 2
 
 
 # ---- 证据变更的失效口径 ----
@@ -133,7 +133,7 @@ def test_red_flag_text_covers_text_raw_and_mentions(fake_deps) -> None:
     state = state.with_evidence(
         Evidence(atom_id="L1-S001", source="agent", confidence=1.0, raw="胃里隐隐作痛")
     )
-    state = state.with_mention("大便发黑")
+    state = state.with_other_mention("大便发黑")
 
     blob = state.red_flag_text()
 

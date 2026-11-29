@@ -12,19 +12,12 @@ Source = Literal["text", "click", "tongue_model", "pulse_device", "doctor", "age
 EvidenceStatus = Literal["active", "removed_by_agent", "removed_by_doctor"]
 """证据状态。删除不销账：保留原值与来源，面板灰显，审计可回溯。"""
 
-PSEUDO_ATOM_ID = "L1-X-OTHER"
-"""库外症状的伪原子 id。
-
-它不在知识库里，读取证据时必须按「非知识库原子」单独处理：不参与任何判据
-打分与充分性计算，但它的 ``mentions`` 要参与红旗文本扫描。
-"""
-
 
 class Mention(BaseModel):
-    """一句库外表述的原文留痕。"""
+    """一句库外表述的原文留痕。不参与辨证，只用于红旗扫描与留档。"""
 
+    mention_id: str
     text: str
-    source: Source = "agent"
     turn: int = 0
 
 
@@ -38,13 +31,7 @@ class Evidence(BaseModel):
     # 指向 app.db 里 raw_payload 表的主键；只有多模态识别会带
     raw_payload_ref: str | None = None
     status: EvidenceStatus = "active"
-    # 仅 PSEUDO_ATOM_ID 使用：同一伪原子下累积全部库外表述
-    mentions: list[Mention] = []
 
     @property
     def active(self) -> bool:
         return self.status == "active"
-
-    @property
-    def is_pseudo(self) -> bool:
-        return self.atom_id == PSEUDO_ATOM_ID

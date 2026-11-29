@@ -55,20 +55,18 @@ ATOMS = [
 
 
 class FakeRepo:
-    """只实现 shortlist 需要的三个仓储方法。"""
+    """只实现 shortlist 需要的两个仓储方法（``modifier`` 是原子记录上的字段）。"""
 
     def __init__(self, atoms=ATOMS, modifiers=()):
-        self._atoms = {a["id"]: a for a in atoms}
-        self._modifiers = list(modifiers)
+        self._atoms = {
+            a["id"]: {**a, "modifier": a["id"] in modifiers} for a in atoms
+        }
 
     def atoms(self) -> dict[str, dict]:
         return self._atoms
 
     def atom(self, atom_id: str) -> dict:
         return self._atoms[atom_id]
-
-    def modifier_atoms(self) -> list[str]:
-        return list(self._modifiers)
 
 
 class FakeEmbedder:

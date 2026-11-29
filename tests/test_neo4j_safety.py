@@ -56,3 +56,32 @@ def test_red_flags_and_groups(repo):
     groups = repo.atom_groups()
     assert "G_胃脘痞胀" in groups
     assert set(groups["G_胃脘痞胀"]) == {"L1-S001", "L1-S002"}
+
+
+def test_graph_has_only_version_meta(repo):
+    """Meta 终态：知识全部由图提供，只剩版本号。"""
+    with repo.driver.session() as session:
+        keys = [
+            r["key"]
+            for r in session.run("MATCH (m:TCM_Meta) RETURN m.key AS key ORDER BY key")
+        ]
+    assert keys == ["bundle_version"]
+
+
+def test_atoms_rebuilt_from_nodes(repo):
+    atom = repo.atoms()["L1-S005"]
+    assert atom["id"] == "L1-S005"            # atom_id 已还原成 id
+    assert "atom_id" not in atom
+    assert "ordinal" not in atom              # 排序字段不外泄
+    assert atom["modifier"] is True           # 修饰标记随节点走
+    assert atom["colloquial"]
+
+
+def test_syndrome_rebuilt_from_nodes(repo):
+    """嵌套结构（JSON 文本）重建后要能直接喂给判据。"""
+    syn = repo.syndrome("S-09")
+    assert syn["name"]
+    assert isinstance(syn["primary"], list) and syn["primary"]
+    assert isinstance(syn["tongue"], dict) and syn["tongue"]["color"]
+    assert syn["gate"]["min_primary"] == 1    # 门槛覆盖不能丢
+

@@ -48,17 +48,11 @@ def _atoms(repo: KnowledgeRepository) -> list[dict]:
 
 
 def _modifier_names(repo: KnowledgeRepository) -> list[str]:
-    """修饰类原子：读原子上的 ``modifier`` 标记，反查名称。
+    """修饰类原子：直接读原子记录上的 ``modifier`` 标记（图上是节点属性）。
 
-    只保留问诊原子（``L1-S*``）中的名称，避免把非短清单原子带进结果。
+    ``_atoms`` 已只取 ``L1-S*``，所以这里不会把非短清单原子带进结果。
     """
-    known = {a["name"] for a in _atoms(repo)}
-    out: list[str] = []
-    for atom_id in repo.modifier_atoms():
-        name = repo.atom(atom_id)["name"]
-        if name in known:
-            out.append(name)
-    return out
+    return [a["name"] for a in _atoms(repo) if a.get("modifier")]
 
 
 def _sem_descriptor(atom: dict) -> str:

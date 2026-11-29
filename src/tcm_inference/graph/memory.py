@@ -1,7 +1,12 @@
 """内存知识仓储：直接从发布包读取 JSON，供单测与离线回放使用。
 
-接口与 ``Neo4jRepository`` 一致。``herbs`` 文档按导入图谱的规则去掉
-``name_resolution``（13k 别名不进 Meta），归一结果只经 ``resolve_herb`` 暴露。
+接口与 ``Neo4jRepository`` 一致，但这里的「图」就是包本身：不需要先导入 Neo4j，
+只负责把包内 JSON 整理成与图仓相同的数据形状（``atoms()`` 带 ``modifier`` 标记、
+``herb_records()`` 带妊娠/炮制）。版本号来自 ``manifest.json``；知识本体仍以
+``knowledge/*.json`` 为唯一真相，本类不保存第二份副本。
+
+``l1()`` 保留为离线装载器（直接读包内 l1 文档），``atoms()`` 建立在它之上——
+比在内存里另造一套节点结构更简单，也不会和数据文件分叉。
 """
 
 from __future__ import annotations
@@ -13,12 +18,11 @@ from pathlib import Path
 from tcm_inference.bundle import load_bundle
 
 
-META_FILES = {
-    "l1": "knowledge/l1_symptoms.json",
-    "syndromes": "knowledge/syndromes.json",
-    "safety": "knowledge/safety_rules.json",
-    "herbs": "knowledge/herb_properties.json",
-}
+SYNDROMES_FILE = "knowledge/syndromes.json"
+L1_FILE = "knowledge/l1_symptoms.json"
+HERBS_FILE = "knowledge/herb_properties.json"
+SAFETY_FILE = "knowledge/safety_rules.json"
+PATTERNS_FILE = "knowledge/symptom_patterns.json"
 
 
 class InMemoryRepository:
@@ -28,21 +32,19 @@ class InMemoryRepository:
         bundle = load_bundle(root)
         self._bundle_version = bundle.version
 
-        meta: dict[str, dict] = {}
-        for key, rel in META_FILES.items():
-            meta[key] = json.loads(bundle.path(rel).read_text(encoding="utf-8"))
+        self._syn_doc = self._load(bundle, SYNDROMES_FILE)
+        self._l1_doc = self._load(bundle, L1_FILE)
+        self._safety_doc = self._load(bundle, SAFETY_FILE)
+        self._patterns_doc = self._load(bundle, PATTERNS_FILE)
 
-        # 与 etl.snapshot 一致：name_resolution 不进 Meta，单独留给 resolve_herb。
-        herbs_doc = meta["herbs"]
+        # 与 etl.snapshot 一致：name_resolution 不进知识结构，单独留给 resolve_herb。
+        herbs_doc = self._load(bundle, HERBS_FILE)
         self._name_resolution = dict(herbs_doc.get("name_resolution") or {})
-        meta["herbs"] = {k: v for k, v in herbs_doc.items() if k != "name_resolution"}
+        self._herbs_doc = {k: v for k, v in herbs_doc.items() if k != "name_resolution"}
 
-        self._meta = meta
-
-        # 妊娠分级与炮制要求不进 Meta，导入图时是 Herb 节点属性；内存仓按同一
-        # 口径（name_resolution 归一后的规范名）算一次，挂到 _herb_index 记录上。
-        safety = meta["safety"]
-        preg = safety.get("pregnancy") or {}
+        # 妊娠分级与炮制要求在图上是 Herb 节点属性；内存仓按同一口径（name_resolution
+        # 归一后的规范名）算一次，挂到 _herb_index 记录上。
+        preg = self._safety_doc.get("pregnancy") or {}
         res = self._name_resolution
         self._preg_forbidden = {
             res.get(h, h) for h in (preg.get("forbidden") or {}).get("herbs") or []
@@ -51,24 +53,24 @@ class InMemoryRepository:
             res.get(h, h) for h in (preg.get("caution") or {}).get("herbs") or []
         }
         self._processing = dict(
-            (safety.get("toxicity_policy") or {}).get("special_processing") or {}
+            (self._safety_doc.get("toxicity_policy") or {}).get("special_processing") or {}
         )
 
-    # ---- Meta 与文档 ----
-    def meta(self, key: str) -> dict:
-        try:
-            return self._meta[key]
-        except KeyError:
-            raise KeyError(f"未知的 Meta key: {key!r}") from None
+    @staticmethod
+    def _load(bundle, rel: str) -> dict:
+        return json.loads(bundle.path(rel).read_text(encoding="utf-8"))
 
     def bundle_version(self) -> str:
         return self._bundle_version
 
+    # ---- 离线装载器 ----
     def l1(self) -> dict:
-        return self.meta("l1")
+        """包内 l1 文档原样返回；``atoms()`` 与短清单都从这里派生。"""
+        return self._l1_doc
 
+    # ---- 证型 / 原子 / 指方 ----
     def syndromes(self) -> list[dict]:
-        return self.meta("syndromes")["syndromes"]
+        return self._syn_doc["syndromes"]
 
     def syndrome(self, syndrome_id: str) -> dict:
         try:
@@ -91,20 +93,11 @@ class InMemoryRepository:
             if f.get("type") == "汤剂"
         ]
 
-    def herbs(self) -> dict:
-        return self.meta("herbs")
-
-    def safety(self) -> dict:
-        return self.meta("safety")
-
-    def modifier_atoms(self) -> list[str]:
-        return [aid for aid, rec in self._atom_index.items() if rec.get("modifier")]
-
     # ---- 协议新接口 ----
     def atom_groups(self) -> dict[str, list[str]]:
         atoms = self._atom_index
         groups: dict[str, list[str]] = {}
-        for group_id, g in (self.meta("syndromes").get("groups") or {}).items():
+        for group_id, g in (self._syn_doc.get("groups") or {}).items():
             members = [aid for aid in g.get("atoms") or [] if aid in atoms]
             if members:
                 groups[group_id] = members
@@ -121,7 +114,7 @@ class InMemoryRepository:
                 "except": list(rf.get("except") or []),
                 "src": rf.get("src", ""),
             }
-            for rf in self.meta("syndromes").get("red_flags") or []
+            for rf in self._syn_doc.get("red_flags") or []
         ]
 
     def herb_records(self, names: list[str]) -> dict[str, dict]:
@@ -147,7 +140,7 @@ class InMemoryRepository:
             ("incompatibility_18", "十八反"),
             ("antagonism_19", "十九畏"),
         ):
-            for pair in (self.meta("safety").get(section) or {}).get("pairs") or []:
+            for pair in (self._safety_doc.get(section) or {}).get("pairs") or []:
                 side_a = self._edge_side(pair.get("a") or [], target)
                 side_b = self._edge_side(pair.get("b") or [], target)
                 if side_a and side_b:
@@ -163,7 +156,7 @@ class InMemoryRepository:
     def taboo_rules(self, herb_names: list[str]) -> list[dict]:
         target = set(herb_names)
         rules: list[dict] = []
-        for rule in (self.meta("safety").get("symptom_taboo") or {}).get("rules") or []:
+        for rule in (self._safety_doc.get("symptom_taboo") or {}).get("rules") or []:
             forbidden = self._resolved_in(rule.get("herbs") or [], self._herb_index.keys())
             if not set(forbidden) & target:
                 continue
@@ -216,20 +209,30 @@ class InMemoryRepository:
         return {s["id"]: s for s in self.syndromes()}
 
     @cached_property
+    def _modifier_ids(self) -> set[str]:
+        """修饰原子：l1 自带 patterns 的 + symptom_patterns 补充的（与 snapshot 同口径）。"""
+        ids = {a["id"] for a in self._l1_doc["symptoms"] if a.get("patterns")}
+        ids |= {p["atom"] for p in self._patterns_doc.get("patterns") or []}
+        return ids
+
+    @cached_property
     def _atom_index(self) -> dict[str, dict]:
-        return {a["id"]: a for a in self.l1()["symptoms"]}
+        return {
+            a["id"]: {**a, "modifier": a["id"] in self._modifier_ids}
+            for a in self._l1_doc["symptoms"]
+        }
 
     # ---- 药材归一（内存索引）----
     @cached_property
     def _herb_names(self) -> tuple[str, ...]:
-        return tuple(h["name"] for h in self.herbs()["herbs"])
+        return tuple(h["name"] for h in self._herbs_doc["herbs"])
 
     @cached_property
     def _alias_owners(self) -> dict[str, set[str]]:
         """写法 -> 以它为别名的药材规范名（含 ``name_resolution`` 的映射键）。"""
         known = set(self._herb_names)
         owners: dict[str, set[str]] = {}
-        for h in self.herbs()["herbs"]:
+        for h in self._herbs_doc["herbs"]:
             for alias in h.get("aliases") or []:
                 owners.setdefault(alias, set()).add(h["name"])
         for alias, canon in self._name_resolution.items():
@@ -246,7 +249,7 @@ class InMemoryRepository:
         给出不同的药材记录。
         """
         idx: dict[str, dict] = {}
-        herbs = self.herbs()["herbs"]
+        herbs = self._herbs_doc["herbs"]
         for h in herbs:
             idx.setdefault(h["name"], h)
         for h in sorted(herbs, key=lambda r: r["name"]):

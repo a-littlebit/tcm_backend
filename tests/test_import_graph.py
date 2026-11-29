@@ -7,7 +7,7 @@ pytestmark = pytest.mark.skipif(
     not os.getenv("TCM_NEO4J_PASSWORD"), reason="需要 Neo4j（TCM_NEO4J_PASSWORD）"
 )
 
-META_KEYS = {"l1", "syndromes", "safety", "herbs"}
+META_KEYS = {"bundle_version"}
 
 
 def test_import_and_counts():
@@ -21,4 +21,4 @@ def test_import_and_counts():
 
     assert got["atoms"] == bundle.counts["atoms"]
     assert got["syndromes"] == bundle.counts["syndromes"]
-    assert got["metas"] == len(META_KEYS) + 1  # 四份知识 Meta + bundle_version
+    assert got["metas"] == len(META_KEYS)  # Meta 只剩 bundle_version

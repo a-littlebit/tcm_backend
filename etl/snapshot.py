@@ -63,16 +63,6 @@ def _json(row: dict) -> str:
     return json.dumps(row, ensure_ascii=False, sort_keys=True)
 
 
-def _json_preserve(row: dict) -> str:
-    """Meta 专用：保持原始 JSON 的键顺序。
-
-    compose.py 会按 documents 的插入顺序生成「判据来源」与 citations；
-    若这里 sort_keys，图谱路线的医生端文本顺序会变（内容相同但逐字段 diff 失败）。
-    源文件内容固定，插入顺序确定，因此不排序仍满足字节确定性。
-    """
-    return json.dumps(row, ensure_ascii=False)
-
-
 def _rows(rows: Iterable[dict], key: Callable[[dict], object]) -> list[dict]:
     """按主键排序，保证导入顺序确定。"""
     return sorted(rows, key=key)
@@ -183,6 +173,9 @@ def build(bundle) -> dict:
             "sources": json.dumps(s.get("sources") or [], ensure_ascii=False),
             "treatment": m["treatment"], "manifestations": m["manifestations"],
             "anchors": m["anchors"], "exclude": m.get("exclude", []),
+            # 少数证型对通用门槛有覆盖（S-09 原文只列 1 项主症），
+            # 不落节点的话 Neo4j 仓会退回默认门槛，与内存仓判定不一致。
+            "gate": json.dumps(s["gate"], ensure_ascii=False) if s.get("gate") else None,
         })
 
     # 修饰类原子：L1 自带 patterns 的 + symptom_patterns 补充到的。运行期只需要
@@ -192,10 +185,12 @@ def build(bundle) -> dict:
     modifier_ids |= {p["atom"] for p in patterns_doc.get("patterns") or []}
 
     atom_rows = []
-    for a in l1["symptoms"]:
+    for ordinal, a in enumerate(l1["symptoms"]):
         row = {k: v for k, v in a.items() if k != "id"}
         row["atom_id"] = a["id"]
         row["modifier"] = a["id"] in modifier_ids
+        # Neo4j 的 MATCH 不保证顺序；短清单按「KB 顺序」输出，必须显式排序。
+        row["ordinal"] = ordinal
         atom_rows.append(row)
 
     known_atoms = {a["id"] for a in l1["symptoms"]}
@@ -217,7 +212,7 @@ def build(bundle) -> dict:
                         "modifiers": crit.get("modifiers") or [],
                         "src": crit.get("src", ""),
                     })
-        for f in s["formulas"]:
+        for f_idx, f in enumerate(s["formulas"]):
             if f.get("type") != "汤剂":
                 continue
             comp_raw = f.get("composition")
@@ -234,6 +229,9 @@ def build(bundle) -> dict:
                 # type 供 formulas_for 的 WHERE 过滤；modifications 是嵌套 list，
                 # 与 sources 同理序列化成 JSON 文本。
                 "type": f.get("type", ""),
+                # 指方顺序决定同证据等级时的首选（附子理中汤 vs 四君子汤），
+                # 不能依赖 MERGE 的存储顺序。
+                "ordinal": f_idx,
                 "modifications": json.dumps(f.get("modifications") or [], ensure_ascii=False),
                 "safety_note": f.get("safety_note", ""),
                 "src": f.get("src", ""),
@@ -323,14 +321,16 @@ def build(bundle) -> dict:
             if atom_id in known_atoms:
                 groups_rows.append({"group_id": group_id, "atom_id": atom_id})
 
-    # ---- Meta：原始完整 JSON，保证父类算法逐字复用 ----
-    herbs_meta = {k: v for k, v in herbs_doc.items() if k != "name_resolution"}
-    meta_rows = [
-        {"key": "l1", "payload": _json_preserve(l1)},
-        {"key": "syndromes", "payload": _json_preserve(syn)},
-        {"key": "safety", "payload": _json_preserve(safety)},
-        {"key": "herbs", "payload": _json_preserve(herbs_meta)},
-    ]
+    # ---- Meta：只剩版本号（由 import_graph 最后写入），知识全部由图提供 ----
+    # 删掉 l1/syndromes/safety/herbs 四份 payload 前已逐项确认落点：
+    # - l1 -> TCM_Atom 节点（含 modifier / ordinal），见 atom_rows；
+    # - syndromes -> TCM_Syndrome（含 primary/secondary/tongue/pulse/sources/gate）
+    #   + TCM_HAS_CRITERION 边 + TCM_GuideFormula 节点与 TCM_RECOMMENDS 边；
+    # - safety -> TCM_TabooRule / TCM_RedFlag / TCM_AtomGroup 节点，
+    #   TCM_FORBIDS / TCM_TRIGGERED_BY / TCM_GROUPS / TCM_INCOMPATIBLE_WITH /
+    #   TCM_ANTAGONIZES 边，以及 Herb 上的 pregnancy / processing 属性；
+    # - herbs -> TCM_Herb（15 个字段 + aliases + pregnancy + processing）。
+    meta_rows: list[dict] = []
 
     nodes = {
         "syndrome": _rows(syndrome_rows, lambda r: r["syndrome_id"]),

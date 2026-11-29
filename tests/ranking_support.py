@@ -5,17 +5,16 @@ from __future__ import annotations
 
 class StubRepo:
     def __init__(self, atoms: dict[str, dict], modifiers: tuple[str, ...] = ()) -> None:
-        self._atoms = atoms
-        self._modifiers = modifiers
+        # 修饰标记与图仓一致：落在原子记录上，短清单直接读字段。
+        self._atoms = {
+            aid: {**rec, "modifier": aid in modifiers} for aid, rec in atoms.items()
+        }
 
     def atoms(self) -> dict[str, dict]:
         return self._atoms
 
     def atom(self, atom_id: str) -> dict:
         return self._atoms[atom_id]
-
-    def modifier_atoms(self) -> list[str]:
-        return list(self._modifiers)
 
 
 class FakeEmbedder:

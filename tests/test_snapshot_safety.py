@@ -75,3 +75,22 @@ def test_guide_formula_carries_type(snap):
     assert any(json.loads(r["modifications"]) for r in rows)
     assert all({"safety_note", "src"} <= r.keys() for r in rows)
     assert all(r["src"] for r in rows)
+
+
+def test_meta_is_empty(snap):
+    """Meta 只留版本号（由 import_graph 写），snapshot 不再投影任何 payload。"""
+    assert snap["nodes"]["meta"] == []
+
+
+def test_atoms_and_formulas_carry_order(snap):
+    """顺序要在节点上落成 ordinal：MATCH 不保证顺序，短清单/首选都依赖它。"""
+    atoms = snap["nodes"]["atom"]
+    assert sorted(r["ordinal"] for r in atoms) == list(range(len(atoms)))
+    formulas = {r["name"]: r for r in snap["nodes"]["guide_formula"]}
+    assert formulas["附子理中汤"]["ordinal"] < formulas["四君子汤"]["ordinal"]
+
+
+def test_syndrome_carries_gate(snap):
+    by_id = {r["syndrome_id"]: r for r in snap["nodes"]["syndrome"]}
+    assert json.loads(by_id["S-09"]["gate"])["min_primary"] == 1
+    assert by_id["S-01"]["gate"] is None

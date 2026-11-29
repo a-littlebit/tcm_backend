@@ -1,7 +1,9 @@
-"""Neo4j 知识仓储：启动一次拉回 8 份 Meta，运行期只在内存查索引。
+"""Neo4j 知识仓储：知识全部从节点/边取，Meta 只剩 ``bundle_version``。
 
-设计见设计文档 §5：词表不拆成节点，整份 payload 一次读取后本地建索引；只有
-``resolve_herb`` 走按需 Cypher（13k 别名不预载）。
+设计见设计文档 §3.6 / §5：``l1`` / ``syndromes`` / ``safety`` / ``herbs`` 四份
+payload 已删除，证型、原子、指方由节点重建（嵌套结构在节点上是 JSON 文本），
+安全数据由禁忌规则/红线/原子组节点与各条边提供。只有 ``resolve_herb`` 走按需
+Cypher（13k 别名不预载）。
 
 本机 Neo4j 4.2.1 注意事项：只协商到 Bolt 3，``session(database=...)`` 会抛
 ``ConfigurationError``，因此固定用默认 ``session()``；且旧格式 bookmark 在同一
@@ -12,22 +14,29 @@ from __future__ import annotations
 
 import json
 from functools import cached_property
+from typing import Any
 
 from neo4j import GraphDatabase
 
 from tcm_inference.config import Settings
 
+# Meta 终态：只保留版本号，知识本体在节点与边上。
+META_KEYS = ("bundle_version",)
 
-# 运行期必需的知识 Meta；另需一条 ``bundle_version``。
-META_KEYS = ("l1", "syndromes", "safety", "herbs")
+VERSION_QUERY = "MATCH (m:TCM_Meta {key: 'bundle_version'}) RETURN m.payload AS payload"
 
-META_QUERY = "MATCH (m:TCM_Meta) RETURN m.key AS key, m.payload AS payload"
+# 证型顺序参与候选排序（诊断按 ``repo.syndromes()`` 顺序遍历），显式按 id 排。
+SYNDROMES_QUERY = "MATCH (s:TCM_Syndrome) RETURN s {.*} AS row ORDER BY s.syndrome_id"
 
-MODIFIER_ATOMS_QUERY = """
-    MATCH (a:TCM_Atom)
-    WHERE a.modifier = true
-    RETURN a.atom_id AS atom_id
-    ORDER BY a.atom_id
+# 原子顺序是短清单的「KB 顺序」，导入时落在 ordinal 上。
+ATOMS_QUERY = "MATCH (a:TCM_Atom) RETURN a {.*} AS row ORDER BY a.ordinal"
+
+# 同一证型内证据/推荐等级并列时，首选由书写顺序决定（附子理中汤 vs 四君子汤）。
+FORMULAS_FOR_QUERY = """
+    MATCH (:TCM_Syndrome {syndrome_id: $sid})-[:TCM_RECOMMENDS]->(g:TCM_GuideFormula)
+    WHERE coalesce(g.type, '') = '汤剂'
+    RETURN g {.*} AS row
+    ORDER BY g.ordinal
 """
 
 RESOLVE_HERB_QUERY = """
@@ -76,6 +85,7 @@ RED_FLAG_QUERY = """
     RETURN r.rule_id AS rule_id, r.text AS text, r.action AS action,
            r.keywords AS keywords, r.interrupt AS interrupt, r.except AS except,
            r.src AS src
+    ORDER BY r.rule_id
 """
 
 ATOM_GROUPS_QUERY = """
@@ -89,6 +99,69 @@ PAIR_KINDS = {
 }
 
 
+def _loads(value: Any, default: Any) -> Any:
+    """节点上的嵌套结构是 JSON 文本；已是 list/dict 时原样返回。"""
+    if value is None or value == "":
+        return default
+    if isinstance(value, (list, dict)):
+        return value
+    return json.loads(value)
+
+
+def _as_bool(value: Any, default: bool = True) -> bool:
+    """``enabled`` 导入时按原值存成字符串（"True"/"False"），不能直接当布尔用。"""
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in ("true", "1", "yes")
+    return bool(value)
+
+
+def _syndrome_from_node(row: dict) -> dict:
+    out = {
+        "id": row["syndrome_id"],
+        "name": row["name"],
+        "treatment_principle": row.get("treatment_principle") or "",
+        "primary": _loads(row.get("primary"), []),
+        "secondary": _loads(row.get("secondary"), []),
+        "tongue": _loads(row.get("tongue"), {}),
+        "pulse": _loads(row.get("pulse"), {}),
+        "sources": _loads(row.get("sources"), []),
+        "treatment": list(row.get("treatment") or []),
+        "manifestations": list(row.get("manifestations") or []),
+        "anchors": list(row.get("anchors") or []),
+        "exclude": list(row.get("exclude") or []),
+    }
+    # 只有少数证型覆盖默认门槛；无覆盖时不加键，与包内结构一致。
+    if row.get("gate"):
+        out["gate"] = _loads(row["gate"], {})
+    return out
+
+
+def _atom_from_node(row: dict) -> dict:
+    rec = {k: v for k, v in row.items() if k not in ("atom_id", "ordinal")}
+    rec["id"] = row["atom_id"]
+    return rec
+
+
+def _formula_from_node(row: dict) -> dict:
+    return {
+        "name": row["name"],
+        "type": row.get("type") or "",
+        "evidence": row.get("evidence") or "",
+        "strength": row.get("strength") or "",
+        "composition": list(_loads(row.get("composition"), [])),
+        "modifications": list(_loads(row.get("modifications"), [])),
+        "dosage": row.get("dosage") or "",
+        "course": row.get("course") or "",
+        "safety_note": row.get("safety_note") or "",
+        "src": row.get("src") or "",
+        "enabled": _as_bool(row.get("enabled")),
+    }
+
+
 class Neo4jRepository:
     """``KnowledgeRepository`` 的图谱实现。"""
 
@@ -98,12 +171,10 @@ class Neo4jRepository:
             auth=(settings.neo4j_user, settings.neo4j_password),
         )
         try:
-            meta, version = self._load_meta()
+            self._bundle_version = self._load_version()
         except Exception:
             self._driver.close()
             raise
-        self._meta = meta
-        self._bundle_version = version
 
     # ---- 连接与读取 ----
     def close(self) -> None:
@@ -114,42 +185,29 @@ class Neo4jRepository:
         with self._driver.session() as session:
             return list(session.run(query, **params))
 
-    def _load_meta(self) -> tuple[dict[str, dict], str]:
-        rows = self._read(META_QUERY)
-        raw = {r["key"]: r["payload"] for r in rows}
-
-        missing = set(META_KEYS) - raw.keys()
-        if missing:
-            raise RuntimeError(f"图谱 TCM_Meta 缺少 {sorted(missing)}，请先导入发布包")
-        if "bundle_version" not in raw:
+    def _load_version(self) -> str:
+        rows = self._read(VERSION_QUERY)
+        if not rows:
             raise RuntimeError("图谱缺少 TCM_Meta(key='bundle_version')，请先导入发布包")
-
-        meta = {key: json.loads(raw[key]) for key in META_KEYS}
-        version = json.loads(raw["bundle_version"]).get("version")
+        try:
+            version = json.loads(rows[0]["payload"]).get("version")
+        except (TypeError, ValueError):
+            version = None
         if not version:
             raise RuntimeError("TCM_Meta(bundle_version).payload 缺少 version")
-        return meta, str(version)
-
-    # ---- Meta 与文档 ----
-    def meta(self, key: str) -> dict:
-        try:
-            return self._meta[key]
-        except KeyError:
-            raise KeyError(f"未知的 Meta key: {key!r}") from None
+        return str(version)
 
     @property
     def driver(self) -> Any:
-        """底层 driver，仅供图谱预览复用；运行期推理一律走内存索引。"""
+        """底层 driver，仅供图谱预览复用；运行期推理一律走节点查询。"""
         return self._driver
 
     def bundle_version(self) -> str:
         return self._bundle_version
 
-    def l1(self) -> dict:
-        return self.meta("l1")
-
+    # ---- 证型 / 原子 / 指方（由节点重建）----
     def syndromes(self) -> list[dict]:
-        return self.meta("syndromes")["syndromes"]
+        return self._syndrome_list
 
     def syndrome(self, syndrome_id: str) -> dict:
         try:
@@ -167,21 +225,10 @@ class Neo4jRepository:
             raise KeyError(f"未知原子: {atom_id!r}") from None
 
     def formulas_for(self, syndrome_id: str) -> list[dict]:
-        # 指南方就是 syndromes payload 里的汤剂条目，与导入图谱的 GuideFormula 一致。
         return [
-            f for f in self.syndrome(syndrome_id).get("formulas") or []
-            if f.get("type") == "汤剂"
+            _formula_from_node(row["row"])
+            for row in self._read(FORMULAS_FOR_QUERY, sid=syndrome_id)
         ]
-
-    def herbs(self) -> dict:
-        return self.meta("herbs")
-
-    def safety(self) -> dict:
-        return self.meta("safety")
-
-    def modifier_atoms(self) -> list[str]:
-        # 修饰标记是原子节点上的布尔属性，见 etl/snapshot.py。
-        return [row["atom_id"] for row in self._read(MODIFIER_ATOMS_QUERY)]
 
     # ---- 协议新接口 ----
     def atom_groups(self) -> dict[str, list[str]]:
@@ -258,12 +305,19 @@ class Neo4jRepository:
 
     # ---- 索引 ----
     @cached_property
+    def _syndrome_list(self) -> list[dict]:
+        return [_syndrome_from_node(r["row"]) for r in self._read(SYNDROMES_QUERY)]
+
+    @cached_property
     def _syndrome_index(self) -> dict[str, dict]:
-        return {s["id"]: s for s in self.syndromes()}
+        return {s["id"]: s for s in self._syndrome_list}
 
     @cached_property
     def _atom_index(self) -> dict[str, dict]:
-        return {a["id"]: a for a in self.l1()["symptoms"]}
+        return {
+            r["row"]["atom_id"]: _atom_from_node(r["row"])
+            for r in self._read(ATOMS_QUERY)
+        }
 
     # ---- 药材归一（按需 Cypher）----
     def resolve_herb(self, name: str) -> str | None:

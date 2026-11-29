@@ -91,14 +91,14 @@ EDGE_QUERIES = {
         MATCH (a:TCM_Herb) WHERE a.name = row.herb_a OR row.herb_a IN a.aliases
         MATCH (b:TCM_Herb) WHERE b.name = row.herb_b OR row.herb_b IN b.aliases
         MERGE (a)-[r:TCM_INCOMPATIBLE_WITH]->(b)
-        SET r.rule_id = row.rule_id
+        SET r.rule_id = row.rule_id, r.note = row.note, r.group = row.group
     """,
     "antagonizes": """
         UNWIND $rows AS row
         MATCH (a:TCM_Herb) WHERE a.name = row.herb_a OR row.herb_a IN a.aliases
         MATCH (b:TCM_Herb) WHERE b.name = row.herb_b OR row.herb_b IN b.aliases
         MERGE (a)-[r:TCM_ANTAGONIZES]->(b)
-        SET r.rule_id = row.rule_id
+        SET r.rule_id = row.rule_id, r.note = row.note, r.group = row.group
     """,
     # 规则里的药材名是原始写法（如「代赭石」），要靠别名才能连回 Herb 节点。
     # 先按规范名精确匹配；只有库里没有同名药材时才退回别名——否则「何首乌」

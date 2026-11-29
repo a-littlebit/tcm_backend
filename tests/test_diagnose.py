@@ -11,6 +11,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from tcm_inference.domain.result import DiagnosisSnapshot
 from tcm_inference.steps.diagnose import diagnose
 from tcm_inference.text.types import SymptomHit
@@ -24,14 +26,8 @@ class FakeRepo:
         self._groups = groups or {}
         self._atoms = atoms or {}
 
-    def meta(self, key):
-        if key == "syndromes":
-            return {
-                "syndromes": self._syndromes,
-                "groups": self._groups,
-                "red_flags": [],
-            }
-        raise KeyError(key)
+    def atom_groups(self):
+        return self._groups
 
     def syndromes(self):
         return self._syndromes
@@ -194,6 +190,40 @@ def test_multimodal_cap_lowers_t_ratio():
 
     assert text.t_ratio > model.t_ratio
     assert model.t_ratio == 0.2  # 0.5 / (0.5 + 1.0 + 1.0)
+
+
+def test_group_reference_expands_to_atoms():
+    """判据引用整组症状时，用仓储的原子组展开。"""
+    syn = _base_syndrome(
+        primary=[
+            {"text": "胃脘痞满或疼痛", "alternatives": [{"group": "G-1"}]},
+            _item("胃痛", "L1-S002"),
+        ],
+    )
+    repo = FakeRepo(syndromes=[syn], groups={"G-1": ["L1-S001"]}, atoms=ATOMS)
+
+    hits = [
+        _hit("L1-S001", "胃脘痞满"),
+        _hit("L1-S002", "胃痛"),
+        _hit("L1-S003", "纳呆"),
+        _hit("L1-S004", "嗳气"),
+    ]
+    cand = _candidate(diagnose(hits, repo))
+
+    assert (cand.m, cand.s) == (2, 2)
+
+
+def test_missing_group_is_a_hard_error():
+    """组名在仓储里查不到时不能静默当空集：那项判据会永远不满足且无人察觉。"""
+    syn = _base_syndrome(
+        primary=[
+            {"text": "胃脘痞满或疼痛", "alternatives": [{"group": "G-缺失"}]},
+        ],
+    )
+    repo = FakeRepo(syndromes=[syn], atoms=ATOMS)
+
+    with pytest.raises(KeyError):
+        diagnose([_hit("L1-S001", "胃脘痞满")], repo)
 
 
 def test_composite_requires_close_score_and_exclusive_criteria():

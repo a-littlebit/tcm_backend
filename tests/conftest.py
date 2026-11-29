@@ -175,6 +175,34 @@ class FakeRepo:
     def safety(self) -> dict:
         return SAFETY
 
+    # ---- 新协议：只出数据形状，判定留在调用方 ----
+    def atom_groups(self) -> dict[str, list[str]]:
+        return {}
+
+    def red_flags(self) -> list[dict]:
+        return []
+
+    def herb_records(self, names: list[str]) -> dict[str, dict]:
+        out: dict[str, dict] = {}
+        for raw in names:
+            rec = self._herb_index.get(raw)
+            if rec is None:
+                continue
+            out[raw] = {
+                "name": rec["name"],
+                "is_toxic": bool(rec.get("is_toxic")),
+                "toxicity_level": int(rec.get("toxicity_level") or 0),
+                "toxicity_labels": list(rec.get("toxicity_labels") or []),
+                "pregnancy": None,
+                "processing": None,
+            }
+        return out
+
+    def incompatible_pairs(self, herb_names: list[str]) -> list[dict]:
+        return []
+
+    def taboo_rules(self, herb_names: list[str]) -> list[dict]:
+        return []
 
     def patterns(self) -> list[dict]:
         return []

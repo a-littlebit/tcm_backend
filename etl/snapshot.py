@@ -281,7 +281,10 @@ def build(bundle) -> dict:
         for pair in safety[key]["pairs"]:
             for a in pair.get("a") or []:
                 for b in pair.get("b") or []:
-                    bucket.append({"herb_a": a, "herb_b": b, "rule_id": pair.get("id", "")})
+                    bucket.append({
+                        "herb_a": a, "herb_b": b, "rule_id": pair.get("id", ""),
+                        "note": pair.get("note", ""), "group": pair.get("group", ""),
+                    })
 
     # ---- 禁忌规则 / 红线 / 原子组 ----
     taboo_rows: list[dict] = []
@@ -307,7 +310,8 @@ def build(bundle) -> dict:
     red_flag_rows = [
         {"rule_id": rf["id"], "text": rf["text"], "action": rf["action"],
          "keywords": rf.get("keywords") or [], "interrupt": bool(rf.get("interrupt", True)),
-         "src": rf.get("src", "")}
+         # 排除短语（如「五心烦热」不算发热）是规则知识，必须随节点走
+         "except": rf.get("except") or [], "src": rf.get("src", "")}
         for rf in syn.get("red_flags") or []
     ]
 

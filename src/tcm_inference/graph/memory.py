@@ -118,6 +118,7 @@ class InMemoryRepository:
                 "action": rf["action"],
                 "keywords": list(rf.get("keywords") or []),
                 "interrupt": bool(rf.get("interrupt", True)),
+                "except": list(rf.get("except") or []),
                 "src": rf.get("src", ""),
             }
             for rf in self.meta("syndromes").get("red_flags") or []

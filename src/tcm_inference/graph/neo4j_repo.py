@@ -70,7 +70,8 @@ TABOO_RULES_QUERY = """
 RED_FLAG_QUERY = """
     MATCH (r:TCM_RedFlag)
     RETURN r.rule_id AS rule_id, r.text AS text, r.action AS action,
-           r.keywords AS keywords, r.interrupt AS interrupt, r.src AS src
+           r.keywords AS keywords, r.interrupt AS interrupt, r.except AS except,
+           r.src AS src
 """
 
 ATOM_GROUPS_QUERY = """
@@ -193,6 +194,7 @@ class Neo4jRepository:
                 "action": row["action"],
                 "keywords": list(row["keywords"] or []),
                 "interrupt": bool(row["interrupt"]),
+                "except": list(row["except"] or []),
                 "src": row["src"] or "",
             }
             for row in self._read(RED_FLAG_QUERY)

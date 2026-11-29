@@ -26,16 +26,15 @@ def test_payload_carries_profile(monkeypatch) -> None:
 
 
 class _RedFlagRepo:
-    def meta(self, key: str) -> dict:
-        if key == "syndromes":
-            return {"syndromes": [], "groups": {}, "red_flags": [{
-                "id": "RF-06",
-                "text": "年龄 > 40 岁的上腹不适需排查器质性疾病",
-                "action": "提示",
-                "keywords": [],
-                "interrupt": False,
-            }]}
-        raise KeyError(key)
+    def red_flags(self) -> list[dict]:
+        return [{
+            "rule_id": "RF-06",
+            "text": "年龄 > 40 岁的上腹不适需排查器质性疾病",
+            "action": "提示",
+            "keywords": [],
+            "interrupt": False,
+            "except": [],
+        }]
 
 
 def test_age_profile_fires_red_flag_without_text() -> None:

@@ -68,10 +68,12 @@ def _effective_cap(
     return float(repo.atom(atom_id).get("recognition_cap", 1.0))
 
 
-def _ref_atoms(ref: dict, groups: dict[str, dict], strict_groups: bool = False) -> list[str]:
+def _ref_atoms(
+    ref: dict, groups: dict[str, list[str]], strict_groups: bool = False
+) -> list[str]:
     if "atom" in ref:
         return [ref["atom"]]
-    atoms = list(groups[ref["group"]]["atoms"])
+    atoms = list(groups[ref["group"]])
     return atoms[:1] if strict_groups else atoms
 
 
@@ -79,7 +81,7 @@ def _eval_item(
     repo: KnowledgeRepository,
     item: dict,
     by_atom: dict[str, list[SymptomHit]],
-    groups: dict[str, dict],
+    groups: dict[str, list[str]],
     kind: str,
     strict_groups: bool = False,
 ) -> EvidenceItem:
@@ -169,7 +171,7 @@ def diagnose(
     """
     del profile  # 当前原型判据不使用人口学信息
     by_atom = _hits_by_atom(hits)
-    groups = repo.meta("syndromes").get("groups") or {}
+    groups = repo.atom_groups()
     rows: list[tuple[Candidate, bool]] = []
 
     for syn in repo.syndromes():

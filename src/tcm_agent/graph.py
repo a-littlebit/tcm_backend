@@ -102,7 +102,15 @@ def build_graph(deps, llm, registry: dict[str, ToolSpec] | None = None, checkpoi
     def context_node(state: AgentState) -> dict:
         turn = int(state.get("turn") or 0) + 1
         _writer()({"type": "turn_started", "turn": turn})
-        return {"turn": turn, "active_run": None}
+        update: dict = {"turn": turn, "active_run": None}
+        # 档案是结构化输入：API 层每轮覆盖 channel，这里折进 inference，
+        # 之后红旗与禁忌都从 ``inference.profile`` 读，图内无需再碰 payload。
+        profile = state.get("profile")
+        if profile is not None:
+            update["inference"] = state["inference"].model_copy(
+                update={"profile": profile}
+            )
+        return update
 
     def agent_node(state: AgentState) -> dict:
         stage = state["inference"].stage

@@ -133,7 +133,7 @@ def build_add(deps: Deps) -> ToolSpec:
             current, mark, key = _merge_one(current, deps.repo, item, turn)
             (added if mark == "added" else skipped).append(key)
 
-        flagged = redflag_step.run(current, deps)  # 每次证据变更都跑红旗
+        flagged = redflag_step.run(current, deps, current.profile)  # 每次证据变更都跑红旗
         halted = flagged.stage == Stage.HALTED
 
         parts = [f"录入 {len(added)} 项"]
@@ -181,7 +181,7 @@ def build_remove(deps: Deps) -> ToolSpec:
         after = current.with_evidence(
             evidence.model_copy(update={"status": "removed_by_agent"})
         )
-        after = redflag_step.run(after, deps)
+        after = redflag_step.run(after, deps, after.profile)
         name = deps.repo.atoms().get(atom_id, {}).get("name", atom_id)
 
         outcome = success(
@@ -212,7 +212,7 @@ def build_record_mention(deps: Deps) -> ToolSpec:
 
         current = state["inference"]
         after = current.with_other_mention(text, turn=int(state.get("turn") or 0))
-        after = redflag_step.run(after, deps)  # 库外表述参与红旗扫描
+        after = redflag_step.run(after, deps, after.profile)  # 库外表述参与红旗扫描
         mention = after.other_mentions[-1]
 
         outcome = success(

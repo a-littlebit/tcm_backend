@@ -166,7 +166,7 @@ class Session:
             state = state.with_evidence(
                 current.model_copy(update={"status": "removed_by_doctor"})
             )
-        state = redflag_step.run(state, self._deps)
+        state = redflag_step.run(state, self._deps, state.profile)
         self._commit(state)
         return self.snapshot()
 
@@ -205,13 +205,13 @@ class Session:
             state = state.with_evidence(
                 evidence.model_copy(update={"raw_payload_ref": raw_payload_ref})
             )
-        state = redflag_step.run(state, self._deps)
+        state = redflag_step.run(state, self._deps, state.profile)
         self._commit(state)
         return self.snapshot()
 
     # ---- 写 ----
 
-    async def respond(self, text: str) -> AsyncIterator[events.Event]:
+    async def respond(self, text: str, *, profile=None) -> AsyncIterator[events.Event]:
         """跑一轮对话，边跑边发事件。结束后前端拉一次快照即可对齐。"""
         content = (text or "").strip()
         if not content:
@@ -224,7 +224,7 @@ class Session:
         async with self._lock:
             queue: asyncio.Queue = asyncio.Queue()
             loop = asyncio.get_running_loop()
-            payload = self._payload(content)
+            payload = self._payload(content, profile=profile)
 
             def emit(item: Any) -> None:
                 loop.call_soon_threadsafe(queue.put_nowait, item)
@@ -265,7 +265,7 @@ class Session:
                 await runner
             yield events.done(message_id)
 
-    def _payload(self, content: str) -> dict:
+    def _payload(self, content: str, profile=None) -> dict:
         """首轮带上完整初始状态；之后只追加消息，让 checkpointer 续上。
 
         顺序很重要：初始状态里也有 ``messages``（空表），必须先铺初始状态、
@@ -274,7 +274,10 @@ class Session:
         base: dict = {}
         if not (self._graph().get_state(self.config).values or {}):
             base = dict(initial_state(self.session_id, self._store.knowledge_version))
-        return {**base, "messages": [HumanMessage(content=content)]}
+        body = {**base, "messages": [HumanMessage(content=content)]}
+        if profile is not None:
+            body["profile"] = profile      # 每轮覆盖，档案更新即时生效
+        return body
 
 
 def _custom_event(chunk: object) -> events.Event:

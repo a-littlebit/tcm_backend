@@ -29,9 +29,7 @@ def run(state: InferenceState, deps: Deps, profile: object | None = None) -> Inf
     未中断时只更新 ``red_flags``（供面板展示提示级规则），不动阶段与下游结论。
     """
     text = state.red_flag_text()
-    if not text.strip():
-        return state.model_copy(update={"red_flags": []})
-
+    # 文本为空不等于没有红旗：RF-06 只看年龄。早退会把它永久吞掉。
     flags = check_red_flags(text, deps.repo, profile)  # type: ignore[arg-type]
     hits = [RedFlagHit.from_flag(f) for f in flags]
     if not any(hit.interrupt for hit in hits):

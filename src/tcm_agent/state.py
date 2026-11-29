@@ -10,6 +10,7 @@ from typing import Annotated, TypedDict
 
 from langgraph.graph.message import add_messages
 
+from tcm_inference.domain.profile import PatientProfile
 from tcm_inference.domain.state import InferenceState, Stage
 
 from .emr import EmrDocument
@@ -18,6 +19,8 @@ from .emr import EmrDocument
 class AgentState(TypedDict):
     messages: Annotated[list, add_messages]
     inference: InferenceState
+    # 患者档案：每轮由 API 层注入，``context`` 节点再折进 ``inference.profile``
+    profile: PatientProfile | None
     turn: int
     version: int
     active_run: str | None
@@ -79,6 +82,7 @@ def initial_state(session_id: str, knowledge_version: str = "") -> AgentState:
         "inference": InferenceState(
             session_id=session_id, knowledge_version=knowledge_version
         ),
+        "profile": None,
         "turn": 0,
         "version": 0,
         "active_run": None,

@@ -122,7 +122,27 @@ class AgentService:
 
         turn = int(session.values().get("turn") or 0) + 1
         self._container.db.touch_session(session_id)   # 列表按活跃时间排序
-        return self._container.hub.start(session_id, turn, session.respond(content))
+        record = self._container.db.get_session(session_id)
+        profile = self._profile(record["patient_id"] if record else None)
+        return self._container.hub.start(
+            session_id, turn, session.respond(content, profile=profile)
+        )
+
+    def _profile(self, patient_id: str | None):
+        """从患者档案构造安全校验输入；没有绑定患者时返回空档案。"""
+        from tcm_inference.domain.profile import PatientProfile
+
+        if not patient_id:
+            return PatientProfile()
+        row = self._container.db.get_patient(patient_id)
+        if not row:
+            return PatientProfile()
+        conditions = [str(row[k]) for k in ("past_history", "allergy") if row.get(k)]
+        return PatientProfile(
+            age=row.get("age"),
+            sex=str(row.get("gender") or "unknown"),
+            conditions=conditions,
+        )
 
     def current_run(self, session_id: str, doctor: Doctor) -> Run | None:
         self.session(session_id, doctor)  # 只做 id/归属校验

@@ -28,6 +28,9 @@ NODE_TABLES = {
     "formula": ("TCM_Formula", "formula_id"),
     "source": ("TCM_Source", "source_id"),
     "guide_formula": ("TCM_GuideFormula", "gf_id"),
+    "taboo_rule": ("TCM_TabooRule", "rule_id"),
+    "red_flag": ("TCM_RedFlag", "rule_id"),
+    "atom_group": ("TCM_AtomGroup", "group_id"),
     "meta": ("TCM_Meta", "key"),
 }
 
@@ -96,6 +99,37 @@ EDGE_QUERIES = {
         MATCH (b:TCM_Herb) WHERE b.name = row.herb_b OR row.herb_b IN b.aliases
         MERGE (a)-[r:TCM_ANTAGONIZES]->(b)
         SET r.rule_id = row.rule_id
+    """,
+    # 规则里的药材名是原始写法（如「代赭石」），要靠别名才能连回 Herb 节点。
+    # 先按规范名精确匹配；只有库里没有同名药材时才退回别名——否则「何首乌」
+    # 会同时命中 何首乌 与 制何首乌（后者把前者当别名），多出一条重复语义的边。
+    "forbids": """
+        UNWIND $rows AS row
+        MATCH (r:TCM_TabooRule {rule_id: row.rule_id})
+        OPTIONAL MATCH (exact:TCM_Herb {name: row.herb})
+        WITH r, row, exact
+        MATCH (h:TCM_Herb)
+        WHERE (exact IS NOT NULL AND h = exact)
+           OR (exact IS NULL AND (h.name = row.herb OR row.herb IN coalesce(h.aliases, [])))
+        MERGE (r)-[:TCM_FORBIDS]->(h)
+    """,
+    "triggered_atom": """
+        UNWIND $rows AS row
+        MATCH (r:TCM_TabooRule {rule_id: row.rule_id})
+        MATCH (a:TCM_Atom {atom_id: row.atom_id})
+        MERGE (r)-[:TCM_TRIGGERED_BY]->(a)
+    """,
+    "triggered_syndrome": """
+        UNWIND $rows AS row
+        MATCH (r:TCM_TabooRule {rule_id: row.rule_id})
+        MATCH (s:TCM_Syndrome {syndrome_id: row.syndrome_id})
+        MERGE (r)-[:TCM_TRIGGERED_BY]->(s)
+    """,
+    "groups": """
+        UNWIND $rows AS row
+        MATCH (g:TCM_AtomGroup {group_id: row.group_id})
+        MATCH (a:TCM_Atom {atom_id: row.atom_id})
+        MERGE (g)-[:TCM_GROUPS]->(a)
     """,
 }
 
@@ -205,20 +239,32 @@ def _schema_names(db: _Db, show: str, call: str) -> list[str]:
         return db.names(f"{call} YIELD name RETURN name")
 
 
+def _unresolved_forbidden(db: _Db, snap: dict) -> int:
+    """规则里出现、但没能在图上连到 Herb 的药材条目数。
+
+    forbids 行是「规则 × 药材」条目（当前 175 条、121 个不同名字）；同名药材
+    常被多条规则同时引用（38 个名字出现两次），所以这里按条目计：没连上的
+    27 条分布在 21 个库外写法上（另有「代赭石」靠别名连回）。若换成 distinct
+    口径则是 121 − 100 = 21。
+    """
+    return len(snap["edges"]["forbids"]) - db.scalar(
+        "MATCH (:TCM_TabooRule)-[:TCM_FORBIDS]->() RETURN count(*) AS c"
+    )
+
+
 def import_bundle(bundle: Bundle, settings: Settings) -> dict:
     """清空整库（节点/关系/约束/索引）后重建；同 bundle_version 直接返回当前计数。"""
     db = _Db(settings)
     try:
+        snap = build(bundle)
         if db.bundle_version() == bundle.version:
-            return db.counts()
+            return {**db.counts(), "unresolved_forbidden": _unresolved_forbidden(db, snap)}
 
         # 顺序不能反：_clear 会删掉所有约束与索引，约束必须在清库之后建，
         # 否则下面的 MERGE 没有索引可走，会退化成按标签全表扫描。
         _clear(db)
         for query in CONSTRAINTS:
             db.run(query)
-
-        snap = build(bundle)
 
         for name, (label, key) in NODE_TABLES.items():
             query = (f"UNWIND $rows AS row MERGE (n:{label} {{{key}: row.{key}}}) "
@@ -236,7 +282,7 @@ def import_bundle(bundle: Bundle, settings: Settings) -> dict:
             payload=json.dumps({"version": bundle.version}, ensure_ascii=False),
         )
 
-        return db.counts()
+        return {**db.counts(), "unresolved_forbidden": _unresolved_forbidden(db, snap)}
     finally:
         db.close()
 

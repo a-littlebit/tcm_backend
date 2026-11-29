@@ -31,7 +31,10 @@ def test_satisfies_protocol(repo):
 
 
 def test_counts(repo):
-    assert repo.bundle_version() == "2026.11.23.1"
+    import json
+
+    manifest = json.loads((BUNDLE / "manifest.json").read_text(encoding="utf-8"))
+    assert repo.bundle_version() == manifest["bundle_version"]
     assert len(repo.atoms()) == 102
     assert len(repo.syndromes()) == 23
 

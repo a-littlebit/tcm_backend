@@ -53,10 +53,6 @@ class KnowledgeRepository(Protocol):
         """安全规则文档。"""
         ...
 
-    def expansions(self) -> dict[str, list[str]]:
-        """口语扩词：``atom_id -> [term, ...]``。"""
-        ...
-
     def modifier_atoms(self) -> list[str]:
         """修饰类原子的 atom_id（诱因/时间/频次/程度/性质的变体表述）。
 

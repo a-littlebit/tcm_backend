@@ -148,12 +148,12 @@ class InMemoryRepository:
             ("antagonism_19", "十九畏"),
         ):
             for pair in (self.meta("safety").get(section) or {}).get("pairs") or []:
-                side_a = self._resolved_in(pair.get("a") or [], target)
-                side_b = self._resolved_in(pair.get("b") or [], target)
+                side_a = self._edge_side(pair.get("a") or [], target)
+                side_b = self._edge_side(pair.get("b") or [], target)
                 if side_a and side_b:
                     pairs.append({
-                        "a": sorted(side_a)[0],
-                        "b": sorted(side_b)[0],
+                        "a": min(side_a),
+                        "b": min(side_b),
                         "rule_id": pair.get("id", ""),
                         "note": pair.get("note", ""),
                         "kind": kind,
@@ -194,6 +194,22 @@ class InMemoryRepository:
                 out.append(canon)
         return out
 
+    def _edge_side(self, names: list[str], target: set[str]) -> set[str]:
+        """配伍边的一侧：书写名 -> 图上可能连到的药材规范名。
+
+        导入时 ``incompatible``/``antagonizes`` 是按「正名或别名」匹配 Herb 的，
+        所以「瓜蒌子」这条规则也会连到把瓜蒌子当别名的「炒瓜蒌子」。内存仓必须
+        用同一口径展开，否则库里查不到的名字会被当成命中（图仓没有对应节点），
+        别名遮蔽的药材又会被漏掉（图仓有边）。
+        """
+        known = set(self._herb_names)
+        out: set[str] = set()
+        for name in names:
+            if name in known:
+                out.add(name)
+            out |= self._alias_owners.get(name, set())
+        return out & target
+
     # ---- 索引 ----
     @cached_property
     def _syndrome_index(self) -> dict[str, dict]:
@@ -205,12 +221,35 @@ class InMemoryRepository:
 
     # ---- 药材归一（内存索引）----
     @cached_property
+    def _herb_names(self) -> tuple[str, ...]:
+        return tuple(h["name"] for h in self.herbs()["herbs"])
+
+    @cached_property
+    def _alias_owners(self) -> dict[str, set[str]]:
+        """写法 -> 以它为别名的药材规范名（含 ``name_resolution`` 的映射键）。"""
+        known = set(self._herb_names)
+        owners: dict[str, set[str]] = {}
+        for h in self.herbs()["herbs"]:
+            for alias in h.get("aliases") or []:
+                owners.setdefault(alias, set()).add(h["name"])
+        for alias, canon in self._name_resolution.items():
+            if canon in known:
+                owners.setdefault(alias, set()).add(canon)
+        return owners
+
+    @cached_property
     def _herb_index(self) -> dict[str, dict]:
-        """名称/别名优先，``name_resolution`` 兜底，优先级与原型一致。"""
+        """名称/别名优先，``name_resolution`` 兜底，优先级与原型一致。
+
+        两遍建索引：先占住全部规范名，再挂别名。否则「半夏」这种既是药材正名、
+        又被姜半夏/清半夏当别名的写法，会按文件顺序被别名先占，与图仓（同名优先）
+        给出不同的药材记录。
+        """
         idx: dict[str, dict] = {}
         herbs = self.herbs()["herbs"]
         for h in herbs:
             idx.setdefault(h["name"], h)
+        for h in sorted(herbs, key=lambda r: r["name"]):
             for alias in h.get("aliases") or []:
                 idx.setdefault(alias, h)
         for alias, canon in self._name_resolution.items():

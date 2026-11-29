@@ -1,0 +1,172 @@
+[
+  {
+    "id": "no_conflict_sijunzi",
+    "name": "四君子汤",
+    "composition": ["人参", "白术", "茯苓", "甘草"],
+    "profile": {},
+    "active_atoms": [],
+    "syndrome_id": "",
+    "expect_action": "ok",
+    "expect_reasons": []
+  },
+  {
+    "id": "no_conflict_xiangsha_liujunzi",
+    "name": "香砂六君子汤",
+    "composition": ["党参", "白术", "茯苓", "甘草", "陈皮", "半夏", "砂仁", "木香"],
+    "profile": {},
+    "active_atoms": [],
+    "syndrome_id": "",
+    "expect_action": "ok",
+    "expect_reasons": ["TOX-L2"]
+  },
+  {
+    "id": "shibafan_gancao_gansui",
+    "name": "甘草甘遂汤",
+    "composition": ["甘草", "甘遂"],
+    "profile": {},
+    "active_atoms": [],
+    "syndrome_id": "",
+    "expect_action": "block",
+    "expect_reasons": ["FH-01", "十八反"]
+  },
+  {
+    "id": "shibafan_zhigancao_gansui",
+    "name": "炙甘草甘遂汤",
+    "composition": ["炙甘草", "甘遂"],
+    "profile": {},
+    "active_atoms": [],
+    "syndrome_id": "",
+    "expect_action": "block",
+    "expect_reasons": ["FH-01"]
+  },
+  {
+    "id": "shibafan_fuzi_banxia",
+    "name": "附子半夏汤",
+    "composition": ["附子", "半夏"],
+    "profile": {},
+    "active_atoms": [],
+    "syndrome_id": "",
+    "expect_action": "block",
+    "expect_reasons": ["FH-05"]
+  },
+  {
+    "id": "shijiuwei_renshen_wulingzhi",
+    "name": "人参五灵脂方",
+    "composition": ["人参", "五灵脂"],
+    "profile": {},
+    "active_atoms": [],
+    "syndrome_id": "",
+    "expect_action": "block",
+    "expect_reasons": ["SW-09", "十九畏"]
+  },
+  {
+    "id": "shijiuwei_dingxiang_yujin",
+    "name": "丁香郁金方",
+    "composition": ["丁香", "郁金"],
+    "profile": {},
+    "active_atoms": [],
+    "syndrome_id": "",
+    "expect_action": "block",
+    "expect_reasons": ["SW-05"]
+  },
+  {
+    "id": "preg_forbidden_shexiang",
+    "name": "麝香当归方",
+    "composition": ["麝香", "当归"],
+    "profile": {"conditions": ["妊娠 12 周"]},
+    "active_atoms": [],
+    "syndrome_id": "",
+    "expect_action": "block",
+    "expect_reasons": ["PREG-FORBID", "麝香"]
+  },
+  {
+    "id": "preg_forbidden_badou",
+    "name": "巴豆甘草方",
+    "composition": ["巴豆", "甘草"],
+    "profile": {"conditions": ["妊娠 12 周"]},
+    "active_atoms": [],
+    "syndrome_id": "",
+    "expect_action": "block",
+    "expect_reasons": ["PREG-FORBID", "TOX-L3"]
+  },
+  {
+    "id": "preg_caution_fuzi",
+    "name": "附子理中汤化裁",
+    "composition": ["附子", "干姜", "党参"],
+    "profile": {"conditions": ["妊娠 12 周"]},
+    "active_atoms": [],
+    "syndrome_id": "",
+    "expect_action": "downgrade",
+    "expect_reasons": ["PREG-CAUTION", "附子"]
+  },
+  {
+    "id": "preg_caution_taoren_honghua",
+    "name": "桃红四物汤化裁",
+    "composition": ["桃仁", "红花", "当归"],
+    "profile": {"conditions": ["妊娠 12 周"]},
+    "active_atoms": [],
+    "syndrome_id": "",
+    "expect_action": "downgrade",
+    "expect_reasons": ["PREG-CAUTION"]
+  },
+  {
+    "id": "toxicity_level3_banmao",
+    "name": "斑蝥甘草方",
+    "composition": ["斑蝥", "甘草"],
+    "profile": {},
+    "active_atoms": [],
+    "syndrome_id": "",
+    "expect_action": "block",
+    "expect_reasons": ["TOX-L3", "大毒"]
+  },
+  {
+    "id": "toxicity_level2_gansui",
+    "name": "甘遂单方",
+    "composition": ["甘遂"],
+    "profile": {},
+    "active_atoms": [],
+    "syndrome_id": "",
+    "expect_action": "ok",
+    "expect_reasons": ["TOX-L2"]
+  },
+  {
+    "id": "toxicity_level1_wuzhuyu",
+    "name": "吴茱萸人参方",
+    "composition": ["吴茱萸", "人参"],
+    "profile": {},
+    "active_atoms": [],
+    "syndrome_id": "",
+    "expect_action": "ok",
+    "expect_reasons": ["TOX-L1"]
+  },
+  {
+    "id": "symptom_taboo_huanglian_vomit",
+    "name": "黄连黄芩方",
+    "composition": ["黄连", "黄芩"],
+    "profile": {},
+    "active_atoms": ["L1-S012"],
+    "syndrome_id": "",
+    "expect_action": "downgrade",
+    "expect_reasons": ["TB-10", "呕吐"]
+  },
+  {
+    "id": "syndrome_taboo_laifuzi_s07",
+    "name": "莱菔子党参方",
+    "composition": ["莱菔子", "党参"],
+    "profile": {},
+    "active_atoms": [],
+    "syndrome_id": "S-07",
+    "expect_action": "downgrade",
+    "expect_reasons": ["TB-15", "气虚"]
+  },
+  {
+    "id": "profile_taboo_exterior_mahuanggen",
+    "name": "黄芪麻黄根方",
+    "composition": ["黄芪", "麻黄根"],
+    "profile": {"conditions": ["外感风寒"]},
+    "active_atoms": [],
+    "syndrome_id": "",
+    "expect_action": "downgrade",
+    "expect_reasons": ["TB-01", "外感"]
+  }
+]

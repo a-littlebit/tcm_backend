@@ -37,10 +37,14 @@ RESOLVE_HERB_QUERY = """
     LIMIT 1
 """
 
+# 同名药材优先于「把该写法当别名」的药材：半夏 既是自己的规范名，又是姜半夏/
+# 清半夏的别名；不排序的话返回哪一条取决于存储顺序，会和内存仓给出不同的药材。
 HERB_RECORDS_QUERY = """
     UNWIND $names AS n
     MATCH (h:TCM_Herb)
     WHERE h.stub IS NULL AND (h.name = n OR n IN coalesce(h.aliases, []))
+    WITH n, h
+    ORDER BY (h.name = n) DESC, h.name ASC
     RETURN n AS raw, h.name AS name, h.is_toxic AS is_toxic,
            h.toxicity_level AS toxicity_level, h.toxicity_labels AS toxicity_labels,
            h.pregnancy AS pregnancy, h.processing AS processing
@@ -202,15 +206,16 @@ class Neo4jRepository:
 
     def herb_records(self, names: list[str]) -> dict[str, dict]:
         out: dict[str, dict] = {}
+        # 查询已按「同名优先、别名按字典序」排好序：每个 raw 只需取第一行。
         for row in self._read(HERB_RECORDS_QUERY, names=list(names)):
-            out[row["raw"]] = {
+            out.setdefault(row["raw"], {
                 "name": row["name"],
                 "is_toxic": bool(row["is_toxic"]),
                 "toxicity_level": int(row["toxicity_level"] or 0),
                 "toxicity_labels": list(row["toxicity_labels"] or []),
                 "pregnancy": row["pregnancy"],
                 "processing": row["processing"],
-            }
+            })
         return out
 
     def incompatible_pairs(self, herb_names: list[str]) -> list[dict]:

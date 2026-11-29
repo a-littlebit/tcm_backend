@@ -133,12 +133,25 @@ def _check_pairs(
 # ---- 人口学禁忌 ----
 
 
+def _demographic(profile: PatientProfile, attr: str) -> bool:
+    """人口学状态：布尔字段优先，没有对应列时退回患者档案文本。
+
+    患者表只有 ``past_history`` / ``allergy`` 两个自由文本列，没有「是否妊娠」
+    这种字段，所以妊娠/哺乳/经期只能从医生填的档案里认。**只读档案，不读对话**
+    ——文本到事实的判断归 Agent。
+    """
+    if getattr(profile, attr):
+        return True
+    text = " ".join(profile.conditions)
+    return any(kw in text for kw, target in _DEMO_KEYS.items() if target == attr)
+
+
 def _check_profile(
     repo: KnowledgeRepository, formula: Any, profile: PatientProfile
 ) -> list[tuple[str, str]]:
     """妊娠检查。妊娠有独立的禁用/慎用清单。"""
     findings: list[tuple[str, str]] = []
-    if not profile.pregnant:
+    if not _demographic(profile, "pregnant"):
         return findings
 
     preg = repo.meta("safety")["pregnancy"]

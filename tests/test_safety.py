@@ -130,6 +130,28 @@ def test_pregnancy_with_fuzi_downgrades():
     assert any("妊娠慎用" in r for r in report.reasons)
 
 
+def test_pregnancy_from_profile_text_also_downgrades():
+    """患者表没有«是否妊娠»列：档案里写了也要生效，不能只认布尔字段。"""
+    report = check_formula(
+        Formula(composition=["附子"]),
+        _repo(),
+        profile=PatientProfile(conditions=["妊娠 12 周"]),
+    )
+
+    assert report.action == "downgrade"
+    assert any("妊娠慎用" in r for r in report.reasons)
+
+
+def test_no_pregnancy_keyword_and_no_flag_passes():
+    report = check_formula(
+        Formula(composition=["附子"]),
+        _repo(),
+        profile=PatientProfile(conditions=["高血压 10 年"]),
+    )
+
+    assert report.action == "ok"
+
+
 def test_red_flag_hits_and_interrupts():
     flags = check_red_flags("最近大便发黑，还头晕没力气", _repo())
 

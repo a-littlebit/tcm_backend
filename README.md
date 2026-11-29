@@ -58,7 +58,7 @@ curl -s localhost:8000/healthz
 uv sync --extra dev
 
 # 2）配置：全部走环境变量，凭据不落文件
-export TCM_BUNDLE_DIR=/path/to/dist/bundle-2026.11.23.1
+export TCM_BUNDLE_DIR=/path/to/dist/bundle-2026.11.29.4
 export TCM_ARTIFACT_DIR=./artifacts
 export TCM_NEO4J_URI=bolt://localhost:7687
 export TCM_NEO4J_USER=neo4j

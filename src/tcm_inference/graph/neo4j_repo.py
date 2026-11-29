@@ -37,6 +37,52 @@ RESOLVE_HERB_QUERY = """
     LIMIT 1
 """
 
+HERB_RECORDS_QUERY = """
+    UNWIND $names AS n
+    MATCH (h:TCM_Herb)
+    WHERE h.stub IS NULL AND (h.name = n OR n IN coalesce(h.aliases, []))
+    RETURN n AS raw, h.name AS name, h.is_toxic AS is_toxic,
+           h.toxicity_level AS toxicity_level, h.toxicity_labels AS toxicity_labels,
+           h.pregnancy AS pregnancy, h.processing AS processing
+"""
+
+INCOMPATIBLE_QUERY = """
+    UNWIND $names AS a_name
+    MATCH (a:TCM_Herb {name: a_name})-[r:TCM_INCOMPATIBLE_WITH|TCM_ANTAGONIZES]->(b:TCM_Herb)
+    WHERE b.name IN $names
+    RETURN a.name AS a, b.name AS b, r.rule_id AS rule_id,
+           coalesce(r.note, '') AS note, type(r) AS rel
+"""
+
+TABOO_RULES_QUERY = """
+    UNWIND $names AS n
+    MATCH (r:TCM_TabooRule)-[:TCM_FORBIDS]->(h:TCM_Herb {name: n})
+    WITH DISTINCT r
+    OPTIONAL MATCH (r)-[:TCM_TRIGGERED_BY]->(t)
+    WITH r, collect(coalesce(t.atom_id, t.syndrome_id)) AS triggers
+    MATCH (r)-[:TCM_FORBIDS]->(f:TCM_Herb)
+    RETURN r.rule_id AS rule_id, r.trigger_type AS trigger_type,
+           r.normalized AS normalized, r.rationale AS rationale,
+           r.superseded_by AS superseded_by, triggers,
+           collect(DISTINCT f.name) AS forbidden
+"""
+
+RED_FLAG_QUERY = """
+    MATCH (r:TCM_RedFlag)
+    RETURN r.rule_id AS rule_id, r.text AS text, r.action AS action,
+           r.keywords AS keywords, r.interrupt AS interrupt, r.src AS src
+"""
+
+ATOM_GROUPS_QUERY = """
+    MATCH (g:TCM_AtomGroup)-[:TCM_GROUPS]->(a:TCM_Atom)
+    RETURN g.group_id AS group_id, a.atom_id AS atom_id
+"""
+
+PAIR_KINDS = {
+    "TCM_INCOMPATIBLE_WITH": "十八反",
+    "TCM_ANTAGONIZES": "十九畏",
+}
+
 
 class Neo4jRepository:
     """``KnowledgeRepository`` 的图谱实现。"""
@@ -132,21 +178,76 @@ class Neo4jRepository:
         # 修饰标记是原子节点上的布尔属性，见 etl/snapshot.py。
         return [row["atom_id"] for row in self._read(MODIFIER_ATOMS_QUERY)]
 
-    # ---- 协议新接口（下一步实现）----
+    # ---- 协议新接口 ----
     def atom_groups(self) -> dict[str, list[str]]:
-        raise NotImplementedError
+        groups: dict[str, list[str]] = {}
+        for row in self._read(ATOM_GROUPS_QUERY):
+            groups.setdefault(row["group_id"], []).append(row["atom_id"])
+        return groups
 
     def red_flags(self) -> list[dict]:
-        raise NotImplementedError
+        return [
+            {
+                "rule_id": row["rule_id"],
+                "text": row["text"],
+                "action": row["action"],
+                "keywords": list(row["keywords"] or []),
+                "interrupt": bool(row["interrupt"]),
+                "src": row["src"] or "",
+            }
+            for row in self._read(RED_FLAG_QUERY)
+        ]
 
     def herb_records(self, names: list[str]) -> dict[str, dict]:
-        raise NotImplementedError
+        out: dict[str, dict] = {}
+        for row in self._read(HERB_RECORDS_QUERY, names=list(names)):
+            out[row["raw"]] = {
+                "name": row["name"],
+                "is_toxic": bool(row["is_toxic"]),
+                "toxicity_level": int(row["toxicity_level"] or 0),
+                "toxicity_labels": list(row["toxicity_labels"] or []),
+                "pregnancy": row["pregnancy"],
+                "processing": row["processing"],
+            }
+        return out
 
     def incompatible_pairs(self, herb_names: list[str]) -> list[dict]:
-        raise NotImplementedError
+        pairs: list[dict] = []
+        seen: set[tuple[str, str, str]] = set()
+        for row in self._read(INCOMPATIBLE_QUERY, names=list(herb_names)):
+            key = (row["a"], row["b"], row["rel"])
+            if key in seen:
+                continue
+            seen.add(key)
+            pairs.append({
+                "a": row["a"],
+                "b": row["b"],
+                "rule_id": row["rule_id"],
+                "note": row["note"],
+                "kind": PAIR_KINDS.get(row["rel"], row["rel"]),
+            })
+        return pairs
 
     def taboo_rules(self, herb_names: list[str]) -> list[dict]:
-        raise NotImplementedError
+        rules: list[dict] = []
+        for row in self._read(TABOO_RULES_QUERY, names=list(herb_names)):
+            triggers = [
+                {
+                    "kind": "atom" if tid.startswith("L1-") else "syndrome",
+                    "id": tid,
+                }
+                for tid in row["triggers"] if tid
+            ]
+            rules.append({
+                "rule_id": row["rule_id"],
+                "trigger_type": row["trigger_type"],
+                "normalized": list(row["normalized"] or []),
+                "rationale": row["rationale"] or "",
+                "superseded_by": row["superseded_by"],
+                "triggers": triggers,
+                "forbidden": list(row["forbidden"]),
+            })
+        return rules
 
     # ---- 索引 ----
     @cached_property

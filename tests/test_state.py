@@ -29,3 +29,21 @@ def test_with_evidence_is_immutable():
     s1 = s0.with_evidence(Evidence(atom_id="L1-S001", source="text", confidence=1.0))
     assert s0.evidence == {} and s0.audit == [] and s0.stage == Stage.CREATED
     assert len(s1.evidence) == 1 and len(s1.audit) == 1
+
+
+from tcm_inference.retrieval.ancient import AncientHit
+
+
+def test_evidence_change_clears_ancient_views() -> None:
+    hit = AncientHit(name="半夏泻心汤", source="《伤寒论》")
+    state = InferenceState.new("s").model_copy(update={
+        "ancient_seen": {"半夏泻心汤": hit},
+        "ancient_selected": (hit,),
+    })
+
+    after = state.with_evidence(
+        Evidence(atom_id="L1-S001", source="agent", confidence=1.0)
+    )
+
+    assert after.ancient_seen == {}
+    assert after.ancient_selected == ()

@@ -4,7 +4,7 @@ from enum import StrEnum
 
 from pydantic import BaseModel
 
-from ..retrieval.ancient import AncientEvidence
+from ..retrieval.ancient import AncientEvidence, AncientHit
 from .evidence import PSEUDO_ATOM_ID, Evidence, Mention
 from .result import DiagnosisSnapshot, FollowupRequest, Result
 
@@ -69,6 +69,10 @@ class InferenceState(BaseModel):
     followup: FollowupRequest | None = None
     formulas: Result | None = None
     ancient: AncientEvidence | None = None
+    # 本会话检索到过的全部典籍方（名 → 详情），只增不覆盖；recommend_ancient 据此校验
+    ancient_seen: dict[str, AncientHit] = {}
+    # Agent 选中的方（≤5），与检索解耦：再检索不会冲掉它
+    ancient_selected: tuple[AncientHit, ...] = ()
     red_flags: list[RedFlagHit] = []
     audit: list[AuditEvent] = []
 
@@ -120,6 +124,8 @@ class InferenceState(BaseModel):
                 "followup": None,
                 "formulas": None,
                 "ancient": None,
+                "ancient_seen": {},
+                "ancient_selected": (),
                 "red_flags": [],
                 "audit": self.audit
                 + [AuditEvent(step="ingest", reason="evidence_change", detail=e.atom_id)],

@@ -1,9 +1,7 @@
 # HTTP 接口（用户与 Agent 模块）
 
-面向医生端的 HTTP 层，与 `tcm_agent` 同进程。设计文档：
-
-- `tcm_experiments/docs/superpowers/specs/2026-11-24-agent-api-design.md`（Agent 接口）
-- `tcm_experiments/docs/superpowers/specs/2026-11-24-user-module-design.md`（登录与会话归属）
+面向医生端的 HTTP 层，与 `tcm_agent` 同进程。设计背景见
+[架构说明](architecture.md) 与[设计决策](decisions.md)；本文档只描述当前可用的接口。
 
 ## 启动
 

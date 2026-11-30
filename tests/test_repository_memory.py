@@ -35,7 +35,7 @@ def test_counts(repo):
 
     manifest = json.loads((BUNDLE / "manifest.json").read_text(encoding="utf-8"))
     assert repo.bundle_version() == manifest["bundle_version"]
-    assert len(repo.atoms()) == 102
+    assert len(repo.atoms()) == 103
     assert len(repo.syndromes()) == 23
 
 

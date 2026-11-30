@@ -34,7 +34,7 @@ def test_bundle_version(repo):
 
 
 def test_atoms_count(repo):
-    assert len(repo.atoms()) == 102
+    assert len(repo.atoms()) == 103
 
 
 def test_resolve_herb(repo):

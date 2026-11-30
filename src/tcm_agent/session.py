@@ -86,13 +86,10 @@ class SessionWriteRejected(Exception):
 class Session:
     """一个会话的读写门面。``respond`` 是唯一的写入入口。"""
 
-    def __init__(
-        self, session_id: str, store: "SessionStore", deps: Deps, lock: asyncio.Lock
-    ) -> None:
+    def __init__(self, session_id: str, store: "SessionStore", deps: Deps) -> None:
         self.session_id = session_id
         self._store = store
         self._deps = deps
-        self._lock = lock
 
     # ---- 读 ----
 
@@ -109,7 +106,7 @@ class Session:
     @property
     def busy(self) -> bool:
         """有回合在跑。编辑类 HTTP 操作据此返回 409 ``session_busy``。"""
-        return self._lock.locked()
+        return self._store._flags[self.session_id]
 
     def values(self) -> AgentState:
         snapshot = self._graph().get_state(self.config)
@@ -134,7 +131,7 @@ class Session:
         「检查通过后另一个请求插进来改状态」的窗口。选方发生在 FORMULATED，
         不属于证据可编辑阶段，故调用方可传入自己的阶段集合与提示语。
         """
-        if self._lock.locked():
+        if self.busy:
             raise SessionWriteRejected("session_busy", "本会话还有一轮未结束")
         stage = self.values()["inference"].stage
         if stage in FROZEN_STAGES:
@@ -199,7 +196,7 @@ class Session:
         规则唯一的例外：会话结束后不能再跑 Agent，但医生签字前改病历必须允许。
         改动这里前请先读 spec（2026-11-24-frontend-migration-design.md §5.2）。
         """
-        if self._lock.locked():
+        if self.busy:
             raise SessionWriteRejected("session_busy", "本会话还有一轮未结束")
         current = self.values().get("emr")
         if current is None:
@@ -247,11 +244,12 @@ class Session:
                 f"会话已{'中断' if stage == Stage.HALTED else '结束'}，请新建会话",
             )
             return
-        if self._lock.locked():
+        if self.busy:
             yield events.error("session_busy", "本会话还有一轮未结束，请稍候")
             return
 
-        async with self._lock:
+        self._store._flags[self.session_id] = True
+        try:
             queue: asyncio.Queue = asyncio.Queue()
             loop = asyncio.get_running_loop()
             payload = self._payload(content, profile=profile)
@@ -294,6 +292,8 @@ class Session:
             finally:
                 await runner
             yield events.done(message_id)
+        finally:
+            self._store._flags[self.session_id] = False
 
     def _payload(self, content: str, profile=None) -> dict:
         """首轮带上完整初始状态；之后只追加消息，让 checkpointer 续上。
@@ -370,7 +370,7 @@ class SessionStore:
         self._deps = deps
         self._llm = llm
         self.knowledge_version = str(deps.repo.bundle_version()) if deps.repo else ""
-        self._locks: dict[str, asyncio.Lock] = {}
+        self._flags: dict[str, bool] = {}
         self._conn = self._connect(db_path)
         self._graph = build_graph(
             deps, llm, registry=registry, checkpointer=SqliteSaver(self._conn, serde=make_serde())
@@ -388,12 +388,9 @@ class SessionStore:
         return self._graph
 
     def _session(self, session_id: str) -> Session:
-        """同一 store 内一个 session_id 只有一把锁：并发请求必须排队。"""
-        lock = self._locks.get(session_id)
-        if lock is None:
-            lock = asyncio.Lock()
-            self._locks[session_id] = lock
-        return Session(session_id, self, self._deps, lock)
+        """同一 session_id 共享一个忙标志；并发回合直接拒绝，不排队。"""
+        self._flags.setdefault(session_id, False)
+        return Session(session_id, self, self._deps)
 
     def create(self, session_id: str | None = None) -> Session:
         return self._session(session_id or uuid.uuid4().hex)

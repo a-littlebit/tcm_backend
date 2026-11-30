@@ -16,7 +16,7 @@ def test_payload_carries_profile(monkeypatch) -> None:
                 return S()
         return G()
 
-    s = session_mod.Session("s1", store=None, deps=None, lock=None)  # type: ignore[arg-type]
+    s = session_mod.Session("s1", store=None, deps=None)  # type: ignore[arg-type]
     monkeypatch.setattr(s, "_graph", fake_graph)
 
     payload = s._payload("您好", profile=PatientProfile(age=41, conditions=["高血压"]))

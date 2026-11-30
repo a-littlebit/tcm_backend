@@ -54,7 +54,7 @@ def suggest_next_atoms(
         return (-a_p, -s_p, d_p, d_s, syn["id"])
 
     pool = []
-    for syn in repo.syndromes:
+    for syn in repo.syndromes():
         for item in (syn.get("primary") or []) + (syn.get("secondary") or []):
             if set(_criterion_atoms(item, groups)) & new:
                 pool.append(syn)

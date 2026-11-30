@@ -30,7 +30,6 @@ class Repo:
         self._groups = groups or {}
         self._names = names or {a: f"name-{a}" for a in ("A", "B", "C", "D", "E", "F")}
 
-    @property
     def syndromes(self):
         return self._syndromes
 

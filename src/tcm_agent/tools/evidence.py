@@ -18,6 +18,7 @@ from tcm_inference.domain.evidence import Evidence
 from tcm_inference.domain.state import InferenceState, Stage
 from tcm_inference.steps import redflag as redflag_step
 from tcm_inference.steps.base import Deps
+from tcm_inference.suggestions import suggest_next_atoms
 
 from ..prompts import TOOL_DESCRIPTIONS
 from ..state import AgentState
@@ -147,6 +148,7 @@ def build_add(deps: Deps) -> ToolSpec:
         if halted:
             parts.append("命中红旗，已中断")
 
+        suggested = [] if halted else suggest_next_atoms(flagged, deps.repo, added)
         outcome = success(
             flagged,
             "，".join(parts),
@@ -154,6 +156,7 @@ def build_add(deps: Deps) -> ToolSpec:
             skipped=skipped,
             halted=halted,
             red_flags=[hit.text for hit in flagged.red_flags],
+            **({"suggested_atoms": suggested} if suggested else {}),
         )
         return _outcome_with_update(outcome, state, flagged)
 

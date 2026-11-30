@@ -1,9 +1,185 @@
 # 架构
 
-面向 CPU / 2C2G 的单进程推理服务。知识在离线阶段固化，在线只读 Neo4j 与内存向量；
-步骤是可独立调用、可替换的纯编排，不做隐式回退。
+面向 **CPU / 2C2G 单进程**的推理服务。知识在离线阶段固化，在线只读 Neo4j 与内存向量；Agent 负责「说什么、调哪个工具」，`tcm_inference` 只做确定性计算。
 
-## 1. 离线三步
+![辨证推理主流水线](pictures/tcm_diagnosis_pipeline.png)
+
+```
+文本 / 点选 / 舌象 / 脉象
+        │
+        ▼
+   Evidence（原子证据，带来源与置信度）
+        │
+        ▼
+   diagnose：主症/次症/舌脉加权 → 档位、得分、判据命中、待补项
+        │
+        ├─ 证据不足 → awaiting_followup（追问清单）
+        │
+        ▼
+   recommend_formulas：证型 → 指南方 → 安全校验
+        │
+        ├─ primary / backup / blocked
+        │
+        ▼
+   search_ancient / recommend_ancient：古籍同类方佐证
+        │
+        ▼
+   generate_emr：处方、医嘱、依据、免责声明
+```
+
+## 1. 请求生命周期
+
+1. `POST /api/v1/sessions/{id}/messages` 进入 `AgentService.start_run()`：校验归属 → 文本长度 → `hub.active` 忙标志 → LLM 可用 → 会话是否冻结。
+2. `RunHub.start()` 创建 `Run`，后台任务执行 `Session.respond()`；HTTP 层先补一条 `run_started`，再订阅事件缓冲。
+3. `Session.respond()` 置忙标志，在线程池里跑 `graph.stream()`，用 `asyncio.Queue` 把图内事件桥回事件循环。
+4. 图按当前 `Stage` 动态绑定工具；`context → agent → tools → agent` 循环，最多 12 轮工具调用。
+5. 每轮 `state_changed` 带新的 `version` 与 `stage`；前端收到后防抖拉一次快照。
+6. 结束发 `done`；`finally` 复位忙标志。图内异常转 `internal_error`，超过工具轮数转 `max_steps`。
+
+## 2. Agent 状态机
+
+![Agent 状态机与工具门控](pictures/tcm_agent_state_machine.png)
+
+`Stage` 共 7 个值：
+
+| 阶段 | 含义 | 允许的工具 |
+|---|---|---|
+| `created` | 新建，尚无证据 | `recall_atoms`、`add_symptoms`、`exclude_symptom`、`remove_symptom`、`record_other_mention`、`forget_other_mention`、`diagnose` |
+| `normalized` | 已有证据，可继续补证或辨证 | 同上 |
+| `awaiting_followup` | 证据不足，等待补充 | 同上 |
+| `diagnosed` | 已辨证 | `recall_atoms`、`diagnose`、`reopen_diagnosis`、`recommend_formulas`、`search_ancient`、`recommend_ancient` |
+| `formulated` | 已出方 | `search_ancient`、`recommend_ancient`、`finish`、`generate_emr` |
+| `completed` | Agent 主动结束 | 无 |
+| `halted` | 红旗命中，系统闸门 | 无 |
+
+关键转移：
+
+- 任何证据变更都会清空下游结论并回到 `normalized`；`diagnose` 产出 `diagnosed` 或 `awaiting_followup`。
+- `recommend_formulas` 只在证据充分时放行，产出 `formulated`。
+- `finish` 写 `completed`；`completed` 与 `halted` 都是冻结态，新回合在入口直接被拒绝。
+- 红旗命中直接写 `halted` 并清空 `diagnosis / followup / formulas / ancient`，不经过 Agent 判断。
+
+工具不是「注册了就能调」：
+
+1. `agent` 节点按 `tools_for(stage)` 绑定工具，模型看不到当前阶段之外的 schema。
+2. 执行前 `_dispatch` 再查一次：`unknown_tool` → `session_frozen` → `step_not_ready` → `invalid_arguments`。冻结优先于「未绑定」，避免模型换个工具继续试。
+3. 工具内部还有 `require_not_frozen` / `require_editable` / `require_stage`；失败统一回结构化信封 `{ok:false, error, reason, allowed_next}`。
+4. `SessionStore._flags` 是每会话的进程内忙标志；同一会话并发回合直接返回 `session_busy`，不排队。
+
+图结构本身很小：`context → agent → tools → agent`，`route` 只看最后一条消息有没有 `tool_calls`，有就进 `tools`，没有就 `END`。状态、消息、审计都进 LangGraph 的 SQLite checkpointer，`thread_id` 就是 `session_id`。
+
+### 失效规则
+
+所有输入都走 `InferenceState.with_evidence`。证据一旦变化：
+
+1. 清空 `diagnosis` / `followup` / `formulas` / `ancient`；
+2. `stage` 回退到 `normalized`；
+3. 追加 `AuditEvent(step="ingest", reason="evidence_change")`。
+
+文本变更同样清空下游，避免用旧结论出方。每一步都从状态重算，状态本身可跨进程持久化。
+
+## 3. 辨证算法
+
+证据统一表示成 `Evidence(atom_id, name, source, confidence, status, ...)`。`source` 取 `text / click / tongue_model / pulse_device / doctor / agent`，不同来源只影响置信度与展示，不改变打分公式。
+
+打分权重固定：
+
+```text
+score = 0.40 × p_ratio + 0.35 × s_ratio + 0.25 × t_ratio
+```
+
+- `m` / `s`：命中的主症 / 次症项数，按原子去重，主症优先计数，同一原子不重复算两次。
+- `p_ratio = min(m / 2, 1)`，`s_ratio = min(s / 5, 1)`。
+- `t_ratio`：舌色、舌苔、舌形、脉象放在同一池里，按每项的有效 `cap` 加权，`Σ(hit × cap) / Σcap`。自述/点选 `cap=1.0`，多模态按 `recognition_cap` 打折；舌色与脉象同时来自多模态时另加 `0.10` 排序加成，但不叫置信度。
+
+档位：
+
+| 档位 | 条件 |
+|---|---|
+| `confirmed` | `m >= 2` 且 `s >= 2`（门槛可被证型 `gate` 覆盖） |
+| `suspected` | `m + s >= 2`，且至少一项达到门槛 |
+| `excluded` | 其余 |
+
+`top` 是排序后第一个非 `excluded` 候选；全部排除时 `top=None`，但保留候选和 `missing_for_confirm` 供追问。两个 `confirmed` 候选分差 `< 0.10` 且存在互斥的未满足鉴别项时，给出 `composite` 兼证提示。
+
+**出方充分性**与辨证档位分开：
+
+- `confirmed` 直接放行；
+- `suspected` 还必须满足：确证原子 ≥ 3（`confidence >= 0.85`）、主症至少 1 项由确证证据支撑、次症 ≥ 1 或主症 ≥ 3。
+
+判据命中会同时进入 Agent 上下文和医生端快照：每条判据给出 `kind / text / satisfied / hit_names / missing`，未命中项也展示，Agent 才能据此追问。
+
+## 4. 召回与融合
+
+文本输入**不在代码里做分词、否定识别或语义理解**，这是产品边界：自然语言判断归 Agent。
+
+- Agent 先调 `recall_atoms`，按空格/逗号等符号切关键词，候选池取四路并集：分句语义 top5、整句语义 top10、段内 2-gram BM25、修饰原子常驻。
+- 排序分数约为 `0.4 × 名称档 + 0.2 × 语义 + 0.15 × BM25`；返回候选给模型确认。
+- 否定由 Agent 调 `exclude_symptom` 写入 `status=denied_by_agent` 的证据；`symptom_hits` 只取 `active` 证据，所以否定项不会被算进主症/次症。
+
+方剂召回分两层：
+
+1. **指南方**：按 `top.syndrome_id` 取 `type=="汤剂"` 且 `enabled` 的方，按证据等级（Ⅰ > Ⅱ > Ⅲ > 专家共识）和推荐强度（强 > 弱）排序；逐方跑安全校验，`block → blocked`、`downgrade → backup`、`ok → primary`。首选只留第一首，其余可用方进 `backup`。
+2. **古籍方**：当前只走语义一路——`query_text` 编码后与 `artifacts/vectors.npy` 做点积，取 top20；索引上限 12 条、语义补位 3 条，按方名去重。原型阶段验证过「词面 + 语义 + 组成」的融合排序，正式链路只保留语义召回，避免古籍结果反向影响主方。
+
+古籍结果**不影响** `primary/backup/blocked`，检索失败只记 audit。`ancient_selected` 是 Agent 从本会话看过的古籍方里选中的，最多 5 首，仅用于面板展示和医生选方；证据一变就清空。API 选方候选只来自 `primary + backup + ancient_selected`，`blocked` 永远不会被选中。
+
+## 5. 安全与红旗
+
+![红旗闸门与方剂安全校验](pictures/tcm_safety_gates.png)
+
+安全分两道独立的门。
+
+### 5.1 红旗闸门
+
+- 每次证据变更后先跑 `redflag`，命中 `interrupt=True` 的规则直接 `halted` 并清空下游。
+- 当前 `RF-01~RF-05、RF-07~RF-11` 为中断级；`RF-06`（仅年龄 > 40）和 `RF-12`（肠癌家族史/IBD）只提示、不中断。
+- 红旗是会话级冻结，不是「这个方不能用」；医生需要新建会话。
+
+### 5.2 方剂安全校验
+
+`check_formula` 按代码实际顺序检查：
+
+1. 配伍禁忌（十八反 / 十九畏）
+2. 妊娠 / 哺乳禁忌
+3. 毒性等级
+4. 症状 / 证型禁忌
+
+汇总规则：有 `block` 就 `block`，否则有 `downgrade` 就 `downgrade`，否则 `ok`。
+
+- `block`：十八反/十九畏、妊娠禁用、毒性 3 级 → 该方进 `blocked`，不会出现在可开候选里。
+- `downgrade`：妊娠慎用、症状/证型禁忌 → 进 `backup`。
+- `warn`：毒性 1–2 级、无法识别的触发类型 → 只提示，不改变 `action`。
+
+方剂 `block` 只拦该方，不会把整个会话置为 `halted`；只有红旗会。`SafetyReport.blocks` 收拦截理由，`reasons` 收全部命中；出方不足、无首选方等提示在 `Result.warnings`，不混进安全报告。
+
+## 6. 前后端数据流
+
+开发态：
+
+```
+浏览器 5173 →（Vite 代理 /api、/healthz）→ tcm_client 8765
+                                              ├─ 本地舌象 → tcm_tongue
+                                              └─ 其余 /api/v1/** → 本服务 8000
+```
+
+演示/生产态可以只开 8000，用 `TCM_API_WEB_DIR` 托管 `tcm_frontend/dist`；也可以由 `tcm_client` 在 8765 托管同一份 `dist`，业务请求继续反代到 8000。
+
+SSE 事件：
+
+| 事件 | 作用 |
+|---|---|
+| `run_started` | HTTP 层补发，告诉前端 `run_id/turn` |
+| `turn_started` | 新的一轮开始 |
+| `message_delta` | 助手文本增量 |
+| `tool_call` / `tool_result` | 工具调用与结构化结果 |
+| `state_changed` | 状态版本 + 阶段变化，前端据此拉快照 |
+| `error` | `session_busy` / `session_frozen` / `max_steps` / `internal_error` |
+| `done` | 本轮结束 |
+
+前端以 `GET /sessions/{id}` 快照为唯一持久数据源；`state_changed` 只是「该刷新了」的信号。刷新页面时如果 `busy=true`，用 `GET /stream?from=begin` 重新挂上本轮已发生的事件。客户端断开不会终止后端本轮，服务端会跑完并落状态。
+
+## 7. 离线三步
 
 `bootstrap` 把三件事串起来，顺序固定：
 
@@ -15,72 +191,22 @@ bundle/ ──► etl.import_graph ──► Neo4j（结构 + TCM_Meta: bundle_v
 
 | 步骤 | 输入 | 产物 | 幂等条件 |
 |---|---|---|---|
-| `import_graph` | 发布包 | `TCM_*` 节点与关系、`TCM_Meta`（仅版本号） | 图中 `bundle_version` 与包一致 |
+| `import_graph` | 发布包 | `TCM_*` 节点与关系、`TCM_Meta`（版本号 + 8 个知识键） | 图中 `bundle_version` 与包一致 |
 | `build_vectors` | `corpus/corpus.jsonl` + ONNX bge | `vectors.npy`、`vectors.manifest.json` | 清单的 `bundle_version` + `corpus_sha256` 都一致 |
-| `verify` | 图 + manifest | 退出码 / 计数 / `unresolved_forbidden` | 原子与证型计数一致，六类知识结构非空 |
+| `verify` | 图 + manifest | 退出码 / 计数 / `unresolved_forbidden` | 原子与证型计数一致，知识结构非空 |
 
 要点：
 
 - **知识只有一份来源**：结构、词表、判据、治法都来自发布包；运行期不再读 `knowledge/*.json`。
-- **Meta 只剩版本号，知识由图提供**：`l1` / `syndromes` / `safety` / `herbs` 四份 payload
-  已删除。原子、证型、指方落在节点上（嵌套结构存 JSON 文本，读取时逐字段还原），
-  禁忌规则 / 红线 / 原子组落在节点与边，药材的妊娠分级与炮制要求是 `TCM_Herb` 属性。
-  启动只读一条 `bundle_version`，其余按需查询，不再有「图里一份、Meta 里一份」的两份真相。
-- **已知缺口：未解析禁药**。症状禁忌规则共 175 条「规则×药材」条目，其中 27 条指向
-  21 个不在药材表里的名字，建不出 `TCM_FORBIDS` 边，这些禁药条目永远不会触发。
-  `verify` 会打印 `unresolved_forbidden`（当前 27）让它可见，但不判失败——不进图不假装支持。
-- **版本最后写**：导图先清空整库（节点/关系/约束/索引）、再建约束、写节点/边，最后写 `bundle_version`。
-  中途失败不会留下“已导入”的假象。
-- **古籍不再随包带索引**：`index/ancient_index.json` 已废弃（证型级粗排先验阈值未校准，
-  与指南指方重复）。古籍只剩在线向量召回一路，`artifacts/vectors.npy` + `artifacts/formulas.jsonl`
-  成对使用；发布包只承担离线导入。
+- **Meta 保留版本号与知识键，运行期只读版本号**：图里保留 `bundle_version` 和
+  `l1 / syndromes / safety / herbs / expansions / patterns / function_map / treatment_lexemes`
+  这 8 个键供验收对账；启动只读 `bundle_version`，原子、证型、指方、禁忌、药材属性都按需查节点与边。
+- **发布包仍带 8 份 knowledge 文件**：它们是离线导入的输入，不是运行期读取的 Meta。
+- **已知缺口：未解析禁药**。症状禁忌规则共 175 条「规则×药材」条目，其中 27 条指向 21 个不在药材表里的名字，建不出 `TCM_FORBIDS` 边，这些禁药条目永远不会触发。`verify` 会打印 `unresolved_forbidden`（当前 27）让它可见，但不判失败。
+- **版本最后写**：导图先清空整库、再建约束、写节点/边，最后写 `bundle_version`；中途失败不会留下“已导入”的假象。
+- **古籍不再随包带索引**：`index/ancient_index.json` 已废弃；古籍只剩在线向量召回一路，`artifacts/vectors.npy` + `artifacts/formulas.jsonl` 成对使用。
 
-## 2. 在线状态机
-
-`service.py` 是唯一入口，只做三件事：构造 `Deps`、按顺序调用步骤、把批量输入适配成证据。
-判据、归一、出方、安全全部留在 `steps/`，服务层不复制。
-
-```
-created
-  │ ingest(text/clicked/evidence)
-  ▼
-normalized ──► diagnose ──► diagnosed ──► followup ──► awaiting_followup
-                    │                                      │
-                    │                                      ├─ formulas（证据充分）
-                    │                                      ▼
-                    │                                  formulated
-                    │
-                    └─ 无 top / 证据不足 ──► followup 只出问题，不出方
-```
-
-| 步骤 | 前提 | 产出 | 失败语义 |
-|---|---|---|---|
-| ingest | 任意阶段 | 合并文本/点选/舌脉/医生修正 | 空文本 `empty_text`、空点选 `empty_selection` |
-| normalize | 有 text | 原子证据（规则；可注入 LLM 精排） | 无命中仍进 `normalized`，可继续追问 |
-| diagnose | 有 evidence | 候选、档位、分数、缺失项 | 无证据 `no_evidence` |
-| followup | 已辨证 | 按信息增益排序的问题 | 无辨证 `no_diagnosis` |
-| formulas | 有 `top` | 首选/备选/拦截 + 安全原因 | 证据不足转追问，不抛错 |
-| ancient | 已辨证 | 相似候选方（`merged`）+ 累积 `ancient_seen` | 检索失败只降级佐证，不推翻辨证与出方 |
-
-`HALTED` / `COMPLETED` 预留给安全中断与上层 finalize。
-
-古籍不再由出方自动触发：`search_ancient` 在 `diagnosed` 与 `formulated` 都可用，
-只做相似检索；采用哪几首由 Agent 调 `recommend_ancient` 决定，写进
-`ancient_selected` 供面板展示（未选择时面板为空）。检索结果同时累积进
-`ancient_seen`，用于校验「只能从本会话检索过的方里选」。
-
-### 失效规则
-
-所有输入都走 `InferenceState.with_evidence`。证据一旦变化：
-
-1. 清空 `diagnosis` / `followup` / `formulas` / `ancient`；
-2. `stage` 回退到 `normalized`；
-3. 追加 `AuditEvent(step="ingest", reason="evidence_change")`。
-
-文本变更同样清空下游（复用 `evidence_change` 口径），避免用旧结论出方。每一步都从
-状态重算，状态本身可跨进程持久化（存储留给上层 AgentState checkpointer）。
-
-## 3. LangChain 边界
+## 8. LangChain 边界
 
 | 用 | 用途 |
 |---|---|
@@ -94,11 +220,9 @@ normalized ──► diagnose ──► diagnosed ──► followup ──► a
 - LCEL 编排：确定性步骤由 `service.py` 顺序推进，失败语义要可审计；
 - 通用 retriever：短清单是字符 2-gram + BM25 + 两路语义的定制实现。
 
-嵌入不依赖 LangChain：`OnnxEmbeddings` 直接用 `onnxruntime` + `tokenizers`，
-古籍语义路用 `numpy` 点积（向量已 L2 归一）。接口保持可替换，后续可换云端 embedding。
-LLM 是唯一允许降级的能力：不可用时原子退词法、fusion 退纯映射；图与向量不降级。
+嵌入不依赖 LangChain：`OnnxEmbeddings` 直接用 `onnxruntime` + `tokenizers`，古籍语义路用 `numpy` 点积（向量已 L2 归一）。LLM 是唯一允许降级的能力：不可用时原子退词法、fusion 退纯映射；图与向量不降级。
 
-## 4. 2C2G 内存预算
+## 9. 2C2G 内存预算
 
 | 组件 | 常驻内存（估） | 说明 |
 |---|---|---|
@@ -109,16 +233,25 @@ LLM 是唯一允许降级的能力：不可用时原子退词法、fusion 退纯
 | 系统与其他 | ~300MB | |
 | **合计** | **~1.75GB** | 余量小，需压测 |
 
-调优顺序：Neo4j `heap=512m/pagecache=256m` → 若 OOM 降到 `384m/128m` → 仍不足则把
-向量矩阵换 float16（减半）。不引入 Redis / 消息队列，保持单进程。
+调优顺序：Neo4j `heap=512m/pagecache=256m` → 若 OOM 降到 `384m/128m` → 仍不足则把向量矩阵换 float16（减半）。不引入 Redis / 消息队列，保持单进程。
 
-## 5. 模块边界
+## 10. 部署约束
+
+- **单 worker 是硬要求**：`RunHub` 的进行中轮次、订阅队列、事件缓冲都在进程内；多 worker 会让 `GET /stream` 落到别的进程。
+- **SQLite 两份**：`var/sessions.db` 给 LangGraph checkpointer，`var/app.db` 给业务表；不引入 Redis/消息队列。
+- **CPU / 2C2G**：推理进程不装 torch；舌象模型在医生工位由 `tcm_client` 调 `tcm_tongue`。
+- **知识包只读**：`TCM_BUNDLE_DIR` 指向 `tcm_experiments` 导出的 bundle，启动时校验 manifest、bytes、sha256 和未列出文件。
+- **生产图数据库**：生产用 Neo4j；测试/回放用内存实现，二者走同一 repository 协议。
+
+## 11. 模块边界
 
 - `domain/`：纯数据（`Evidence` / `InferenceState` / `DiagnosisSnapshot` / `Result`），无 I/O；
 - `graph/`：`KnowledgeRepository` 协议 + Neo4j 实现 + 内存回放实现；
 - `text/`、`retrieval/`、`llm/`：可替换的能力模块，全部通过 `Deps` 注入；
 - `steps/`：纯编排，输入状态与 `Deps`，返回新状态；
 - `service.py`：唯一编排入口；`cli.py` 只做运维与调试；
-- `contracts.py`：舌象契约 → `Evidence`，不反向依赖 `steps`。
+- `contracts.py`：舌象契约 → `Evidence`，不反向依赖 `steps`；
+- `tcm_agent/`：LangGraph 图、阶段工具矩阵、SSE 事件、checkpointer；
+- `tcm_api/`：FastAPI 装配、鉴权、Agent 路由、RunHub；不把业务规则写进路由。
 
-未来 API 层负责鉴权、病历拼接与会话持久化，不进入 `steps/`。
+API 层负责鉴权、病历表头拼接与会话持久化，不进入 `steps/`。

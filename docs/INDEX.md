@@ -7,7 +7,7 @@
 | 文档 | 看什么 |
 | --- | --- |
 | [README.md](../README.md) | 项目定位、快速开始、目录结构、测试与文档导航，从零上手先读这里。 |
-| [docs/architecture.md](architecture.md) | 离线三步、在线状态机、LangChain 边界与 2C2G 内存预算。 |
+| [docs/architecture.md](architecture.md) | 请求生命周期、Agent 状态机、辨证算法、召回与安全、前后端数据流、离线三步与 2C2G 预算。 |
 | [docs/api.md](api.md) | HTTP 接口清单、登录与会话归属、Agent 工具的 SSE 帧与错误码。 |
 | [docs/offline.md](offline.md) | 发布包格式、manifest 字段、bootstrap 幂等性与失败语义。 |
 | [docs/decisions.md](decisions.md) | 关键取舍与支撑数字（来自原型实验），解释「为什么这么定」。 |
@@ -22,4 +22,4 @@
 
 ## 资产获取
 
-网盘链接见工作区根目录 `ASSET_LINKS.md`，链接待回填。
+网盘包：`tcm_inference_backend_assets_2026-11-30.zip`。[百度网盘 tcm_netdisk](https://pan.baidu.com/s/1TCW1O7FQbFr1inlm1aJPLg?pwd=sd2q)，提取码 `sd2q`；解压到工作区根目录。

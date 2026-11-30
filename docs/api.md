@@ -127,6 +127,7 @@ Agent 只能看到当前阶段绑定的工具（`tcm_agent.state.STAGE_TOOLS`）
 |---|---|---|
 | `recall_atoms` | created / normalized / awaiting_followup / diagnosed | 症状原子粗筛，返回候选名与 id |
 | `add_symptoms` | created / normalized / awaiting_followup | 录入症状；只认 `atom_id` 与**逐字一致**的原子名 |
+| `exclude_symptom` | created / normalized / awaiting_followup | 记录患者否认，写 `status=denied_by_agent`，不参与计分 |
 | `remove_symptom` | created / normalized / awaiting_followup | 撤回 Agent 自己录入的症状 |
 | `record_other_mention` | created / normalized / awaiting_followup | 记一句对不上原子的原话（不参与辨证） |
 | `forget_other_mention` | created / normalized / awaiting_followup | 按 `mention_id` 删掉记错的原文摘录 |
@@ -250,6 +251,18 @@ curl -X PATCH localhost:8000/api/v1/sessions/$SID/evidence \
   先让 Agent `reopen_diagnosis`。
 - 返回最新快照。命中红旗会直接转 `halted`。
 
+## 医生选方
+
+```bash
+curl -X PATCH localhost:8000/api/v1/sessions/$SID/formula-selection   -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json'   -d '{"name":"半夏泻心汤"}'
+```
+
+- 只在 `formulated`、尚未生成病历、且会话不忙时可调用。
+- 候选只来自 `formulas.primary + backup + ancient_selected`；`blocked` 永远不会被选中。
+- 指南方返回组成/用法；典籍方额外带「原文剂量未校订，不可直接照用」的 disclaimer。
+- 返回最新快照，`selected_formula` 字段即当前选中方；改选会追加审计并递增 `version`。
+- 错误：`409 stage_not_ready`（未出方）、`409 emr_locked`（病历已生成）、`409 session_busy`、`422 unknown_formula`（不在候选集合）。
+
 ## 5. 上传舌象 / 脉象
 
 舌象（`tongue_atoms.v1` 契约）：
@@ -307,7 +320,7 @@ curl -s -H "Authorization: Bearer $TOKEN" localhost:8000/api/v1/catalog/atoms
 ]}
 ```
 
-全部 102 个原子（问诊 69 / 舌象 22 / 脉象 11），供面板的选择器与舌脉录入共用。
+全部 103 个原子（问诊 70 / 舌象 22 / 脉象 11），供面板的选择器与舌脉录入共用；数量以当前 bundle 的 manifest 为准。
 旧的 `/catalog/symptoms` 已移除。
 
 ## 7. 患者
@@ -466,6 +479,8 @@ curl -s -H "Authorization: Bearer $TOKEN" localhost:8000/api/v1/sessions/$SID/ad
 | 404 | `session_not_found` / `patient_not_found` | 会话/患者不存在**或**不属于自己 |
 | 409 | `session_busy` | 有一轮还没结束 |
 | 409 | `stage_not_editable` / `session_frozen` | 阶段锁定 / 会话冻结 |
+| 409 | `stage_not_ready` / `emr_locked` | 未出方就选方 / 病历已生成后改选 |
+| 422 | `unknown_formula` | 选方不在当前候选集合 |
 | 409 | `username_taken` / `password_unchanged` | 用户名占用 / 新旧密码相同 |
 | 409 | `emr_not_generated` | 编辑一份还没生成的病历 |
 | 422 | `invalid_session_id` / `invalid_query` | 路径或查询参数不合法 |

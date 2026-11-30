@@ -44,6 +44,7 @@ class EvidenceView(BaseModel):
     confidence: float
     raw: str | None = None
     status: str = "active"
+    reason: str = ""
     raw_payload_ref: str | None = None
 
 
@@ -156,6 +157,7 @@ def _evidence(state: AgentState, repo: Any) -> list[EvidenceView]:
             confidence=ev.confidence,
             raw=ev.raw,
             status=ev.status,
+            reason=ev.reason,
             raw_payload_ref=ev.raw_payload_ref,
         )
         for atom_id, ev in state["inference"].evidence.items()

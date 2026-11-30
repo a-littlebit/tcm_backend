@@ -47,7 +47,7 @@ def test_view_has_contract_keys(store) -> None:
     assert payload["version"] >= 1
 
     assert set(payload["evidence"][0]) == {
-        "atom_id", "name", "source", "confidence", "raw", "status", "raw_payload_ref",
+        "atom_id", "name", "source", "confidence", "raw", "status", "reason", "raw_payload_ref",
     }
     assert set(payload["diagnosis"]) == {
         "top", "candidates", "sufficiency", "confirmed_atoms",

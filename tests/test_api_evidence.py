@@ -44,7 +44,7 @@ async def test_patch_adds_doctor_evidence(context) -> None:
     assert body["evidence"] == [{
         "atom_id": "L1-S001", "name": "胃脘隐痛", "source": "doctor",
         "confidence": 0.9, "raw": "胃里堵", "status": "active",
-        "raw_payload_ref": None,
+        "reason": "", "raw_payload_ref": None,
     }]
 
 

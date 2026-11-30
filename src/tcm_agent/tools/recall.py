@@ -124,6 +124,22 @@ def rank_candidates(query: str, repo, embedder, top_k: int) -> list[dict]:
     ]
 
 
+def agent_facing(candidates: list[dict], repo) -> list[dict]:
+    """给 Agent 的候选只留 name + definition。
+
+    id 是内部键，score 在原型里被证明会干扰模型判断；definition 让 Agent
+    能向用户解释候选取舍，减少凭空发挥。
+    """
+    by_id = repo.atoms()
+    return [
+        {
+            "name": row["name"],
+            "definition": str(by_id.get(row["atom_id"], {}).get("definition") or ""),
+        }
+        for row in candidates
+    ]
+
+
 def build(deps) -> ToolSpec:
     def handler(state: AgentState, args: RecallArgs) -> ToolOutcome:
         require_not_frozen(state)
@@ -131,14 +147,15 @@ def build(deps) -> ToolSpec:
         if not query:
             raise ToolError("empty_query", "召回需要至少一个关键词；多个关键词用空格分隔")
 
-        candidates = rank_candidates(
+        ranked = rank_candidates(
             query, deps.repo, getattr(deps, "embedder", None), args.top_k
         )
+        candidates = agent_facing(ranked, deps.repo)
         return success(
             state,
             f"{len(candidates)} 个候选",
             candidates=candidates,
-            hint="name 需逐字照抄；前几轮出现过的合法原子也可以直接用 atom_id 录入",
+            hint="name 需逐字照抄；definition 可用于向用户解释候选取舍",
         )
 
     return ToolSpec(

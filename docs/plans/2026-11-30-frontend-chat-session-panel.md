@@ -15,7 +15,7 @@
 ## 环境
 
 ```bash
-cd D:/workspace/src/tcm/tcm_frontend
+cd tcm_frontend
 npm test -- --run     # vitest，单次
 npm run build         # 产出 dist/index.html
 ```

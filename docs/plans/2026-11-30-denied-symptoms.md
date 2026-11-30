@@ -15,15 +15,15 @@
 ## 环境约定
 
 ```bash
-cd D:/workspace/src/tcm/tcm_backend/inference
+cd tcm_backend/inference
 ./.venv/Scripts/python.exe -m pytest tests/<file> -q
 # 全量（先移走 .env）
 mv .env .env.bak && ./.venv/Scripts/python.exe -m pytest -q ; mv .env.bak .env
 # 带真包/真图（可跑更多用例）
-TCM_BUNDLE_DIR=D:/workspace/src/tcm/tcm_experiments/dist/bundle-2026.11.30.1
+TCM_BUNDLE_DIR=tcm_experiments/dist/bundle-2026.11.30.1
 ```
 
-前端：`D:/workspace/src/tcm/tcm_frontend`，`npm run build`。
+前端：`tcm_frontend`，`npm run build`。
 
 ---
 
@@ -383,8 +383,8 @@ git commit -m "feat(prompts): 上下文展示患者否认项（不参与辨证�
 ### Task 5: 前端证据页签加「患者否认」区
 
 **Files:**
-- Modify: `D:/workspace/src/tcm/tcm_frontend/src/components/panel/EvidenceTab.vue`
-- Repo: `D:/workspace/src/tcm/tcm_frontend`（独立 git）
+- Modify: `tcm_frontend/src/components/panel/EvidenceTab.vue`
+- Repo: `tcm_frontend`（独立 git）
 
 **Step 1: 加分组**
 
@@ -421,7 +421,7 @@ const denied = computed(() => props.evidence.filter(
 **Step 4: 构建验证**
 
 ```bash
-cd D:/workspace/src/tcm/tcm_frontend && npm run build
+cd tcm_frontend && npm run build
 ```
 Expected: `✓ built in ~7s`，无报错。
 
@@ -437,14 +437,14 @@ git commit -m "feat(evidence): 证据页签增加患者否认灰显区"
 ### Task 6: 全量回归与登记册同步
 
 **Files:**
-- Modify: `D:/workspace/src/tcm/tcm_experiments/docs/ISSUE_REGISTER_2026-11-29.md`
+- Modify: `tcm_experiments/docs/ISSUE_REGISTER_2026-11-29.md`
   （A5 状态 `未修` → `已修`，两分支同步：`release/prelim` 与 `feat/formula-fit-labels`）
 
 **Step 1: 全量测试（后端，带真包与真图）**
 
 ```powershell
 $env:TCM_NEO4J_PASSWORD = [Environment]::GetEnvironmentVariable('NEO4J_PASSWORD')
-$env:TCM_BUNDLE_DIR = 'D:/workspace/src/tcm/tcm_experiments/dist/bundle-2026.11.30.1'
+$env:TCM_BUNDLE_DIR = 'tcm_experiments/dist/bundle-2026.11.30.1'
 $env:PYTHONPATH = 'src;.'
 mv .env .env.bak; & ./.venv/Scripts/python.exe -m pytest -q; mv .env.bak .env
 ```

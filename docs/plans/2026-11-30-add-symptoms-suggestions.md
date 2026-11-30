@@ -15,13 +15,13 @@
 ## 环境约定
 
 ```bash
-cd D:/workspace/src/tcm/tcm_backend/inference
+cd tcm_backend/inference
 ./.venv/Scripts/python.exe -m pytest tests/<file> -q
 mv .env .env.bak && ./.venv/Scripts/python.exe -m pytest -q ; mv .env.bak .env
 ```
 带真包/真图：
 ```
-TCM_BUNDLE_DIR=D:/workspace/src/tcm/tcm_experiments/dist/bundle-2026.11.30.1
+TCM_BUNDLE_DIR=tcm_experiments/dist/bundle-2026.11.30.1
 TCM_NEO4J_PASSWORD=<环境变量 NEO4J_PASSWORD>
 ```
 基线：**449 passed / 5 skipped**，工作区干净。

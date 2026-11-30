@@ -127,7 +127,7 @@ bootstrap ok bundle=2026.11.23.1 graph=skip vectors=skip verify=ok atoms=102 syn
 
 ## 5. 原型如何产出发布包
 
-发布包由原型仓库（`D:/workspace/src/tcm`）产出，本仓库不含导出代码：
+发布包由原型仓库（`.`）产出，本仓库不含导出代码：
 
 ```bash
 # 在原型仓库执行

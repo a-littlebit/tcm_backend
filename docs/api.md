@@ -2,8 +2,8 @@
 
 面向医生端的 HTTP 层，与 `tcm_agent` 同进程。设计文档：
 
-- `D:/workspace/src/tcm/docs/superpowers/specs/2026-11-24-agent-api-design.md`（Agent 接口）
-- `D:/workspace/src/tcm/docs/superpowers/specs/2026-11-24-user-module-design.md`（登录与会话归属）
+- `tcm_experiments/docs/superpowers/specs/2026-11-24-agent-api-design.md`（Agent 接口）
+- `tcm_experiments/docs/superpowers/specs/2026-11-24-user-module-design.md`（登录与会话归属）
 
 ## 启动
 
@@ -14,7 +14,7 @@ Windows 本地用脚本（首次运行会从 `.env.example` 生成 `.env` 并写
 ./start.ps1                     # 单端口：API + 前端 dist（存在即托管）
 ./start.ps1 -Port 8010 -Reload  # 开发模式，改代码自动重载
 ./start.ps1 -NoWeb              # 只开 /api
-./start.ps1 -BundleDir D:/workspace/src/tcm/dist/bundle-2026.11.23.1
+./start.ps1 -BundleDir tcm_experiments/dist/bundle-2026.11.23.1
 ```
 
 双击 `start.cmd` 等价于运行 `start.ps1`（用 `-ExecutionPolicy Bypass` 转调，不改系统设置）。
@@ -23,7 +23,7 @@ Windows 本地用脚本（首次运行会从 `.env.example` 生成 `.env` 并写
 手工启动（Linux / CI）：
 
 ```bash
-export TCM_BUNDLE_DIR=D:/workspace/src/tcm/dist/bundle-2026.11.23.1
+export TCM_BUNDLE_DIR=tcm_experiments/dist/bundle-2026.11.23.1
 export TCM_NEO4J_PASSWORD=...        # 图谱知识
 export TCM_LLM_MODEL=kimi-k3.1-pro
 export TCM_LLM_BASE_URL=https://maas.qianwenaiapi.com/compatible-mode/v1
@@ -500,7 +500,7 @@ var/
 构建前端后，用 `TCM_API_WEB_DIR` 指向产物目录，`uvicorn` 会同时托管页面：
 
 ```bash
-export TCM_API_WEB_DIR=D:/workspace/src/tcm_frontend/dist
+export TCM_API_WEB_DIR=tcm_frontend/dist
 uvicorn tcm_api.app:create_app --factory --port 8000 --workers 1
 ```
 
@@ -514,7 +514,7 @@ uvicorn tcm_api.app:create_app --factory --port 8000 --workers 1
 GET /api/v1/capabilities      # 免鉴权，tongue.available 恒为 false
 ```
 
-舌象识别由本地客户端提供（`D:/workspace/src/tcm_backend/client`，py310 + torch）：
+舌象识别由本地客户端提供（`tcm_backend/client`，py310 + torch）：
 
 ```http
 GET  /api/v1/capabilities         # 本地实现，available 由 tcm_tongue.available() 现算

@@ -15,14 +15,14 @@
 ## 环境与命令约定
 
 ```bash
-cd D:/workspace/src/tcm/tcm_backend/inference
+cd tcm_backend/inference
 # 单测（不需要 Neo4j）
 ./.venv/Scripts/python.exe -m pytest tests/<file> -q
 # 全量（先移走 .env，否则 test_missing_jwt_secret 会失败）
 mv .env .env.bak && ./.venv/Scripts/python.exe -m pytest -q ; mv .env.bak .env
 # 需要 Neo4j 的命令（密码在环境变量 NEO4J_PASSWORD，不是 .env 里那个）
 $env:TCM_NEO4J_PASSWORD = [Environment]::GetEnvironmentVariable('NEO4J_PASSWORD')
-$env:TCM_BUNDLE_DIR = 'D:/workspace/src/tcm/tcm_experiments/dist/bundle-<版本>'
+$env:TCM_BUNDLE_DIR = 'tcm_experiments/dist/bundle-<版本>'
 $env:PYTHONPATH = 'src;.'
 ./.venv/Scripts/python.exe -m tcm_inference.cli bootstrap
 ```
@@ -32,13 +32,13 @@ $env:PYTHONPATH = 'src;.'
 ### Task 1: 补 `五灵脂` 到药材表并重导发布包
 
 **Files:**
-- Modify: `D:/workspace/src/tcm/tcm_experiments/etl/build_herbs.py`（`SUPPLEMENT` 字典，约 69 行起）
+- Modify: `tcm_experiments/etl/build_herbs.py`（`SUPPLEMENT` 字典，约 69 行起）
 - 产出: `tcm_experiments/knowledge/herb_properties.json`、`dist/bundle-2026.11.30.1/`
 
 **Step 1: 先确认现状（应为 False）**
 
 ```bash
-cd D:/workspace/src/tcm/tcm_experiments
+cd tcm_experiments
 python -c "import json;d=json.load(open('knowledge/herb_properties.json',encoding='utf-8'));print(any(h['name']=='五灵脂' for h in d['herbs']))"
 ```
 Expected: `False`
@@ -344,7 +344,7 @@ git commit -m "feat(snapshot): 药材妊娠/炮制、证型来源、指方类型
 
 ```powershell
 $env:TCM_NEO4J_PASSWORD = [Environment]::GetEnvironmentVariable('NEO4J_PASSWORD')
-$env:TCM_BUNDLE_DIR = 'D:/workspace/src/tcm/tcm_experiments/dist/bundle-2026.11.30.1'
+$env:TCM_BUNDLE_DIR = 'tcm_experiments/dist/bundle-2026.11.30.1'
 $env:PYTHONPATH = 'src;.'
 ./.venv/Scripts/python.exe etl/reset_graph.py
 ./.venv/Scripts/python.exe -m tcm_inference.cli bootstrap

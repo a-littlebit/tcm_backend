@@ -18,7 +18,7 @@
    ```bash
    mv .env .env.bak && ./.venv/Scripts/python.exe -m pytest -q ; mv .env.bak .env
    ```
-2. 工作目录一律 `D:\workspace\src\tcm\tcm_backend\inference`，测试命令用 `./.venv/Scripts/python.exe -m pytest`。
+2. 工作目录一律 `tcm_backend/inference`，测试命令用 `./.venv/Scripts/python.exe -m pytest`。
 3. **不在正式项目里做实验**：本计划的测试只断言逻辑（阶段门控、写入语义、错误信封、安全拦截），**不跑 top1 / AUROC / 召回率**。
 4. 每完成一个 Task 就 commit，不要攒。
 
@@ -1019,7 +1019,7 @@ git commit -m "feat(view): 典籍区只渲染 Agent 已选的方"
 ## Task 10: 前端「典籍参考」区
 
 **Files:**
-- Modify: `D:\workspace\src\tcm\tcm_frontend\src\components\panel\FormulaTab.vue`
+- Modify: `tcm_frontend/src/components/panel/FormulaTab.vue`
 
 **Step 1: 改模板**
 
@@ -1060,14 +1060,14 @@ git commit -m "feat(view): 典籍区只渲染 Agent 已选的方"
 **Step 2: 构建验证**
 
 ```bash
-cd /d/workspace/src/tcm/tcm_frontend && npm run build
+cd tcm_frontend && npm run build
 ```
 Expected: `✓ built in …`，无报错
 
 **Step 3: Commit**
 
 ```bash
-cd /d/workspace/src/tcm/tcm_frontend
+cd tcm_frontend
 git add src/components/panel/FormulaTab.vue
 git commit -m "feat(panel): 典籍参考独立成区，展示组成与用法"
 ```
@@ -1539,8 +1539,8 @@ git commit -m "refactor(view): 快照不再输出伪原子，other_mentions 带 
 ## Task 14: 前端「原文摘录」区
 
 **Files:**
-- Modify: `D:\workspace\src\tcm\tcm_frontend\src\components\panel\EvidenceTab.vue`
-- Modify: `D:\workspace\src\tcm\tcm_frontend\src\views\WorkspaceView.vue:33-44`
+- Modify: `tcm_frontend/src/components/panel/EvidenceTab.vue`
+- Modify: `tcm_frontend/src/views/WorkspaceView.vue:33-44`
 
 **Step 1: 加 prop 与区块**
 
@@ -1585,14 +1585,14 @@ git commit -m "refactor(view): 快照不再输出伪原子，other_mentions 带 
 **Step 2: 构建验证**
 
 ```bash
-cd /d/workspace/src/tcm/tcm_frontend && npm run build
+cd tcm_frontend && npm run build
 ```
 Expected: `✓ built in …`
 
 **Step 3: Commit**
 
 ```bash
-cd /d/workspace/src/tcm/tcm_frontend
+cd tcm_frontend
 git add src/components/panel/EvidenceTab.vue src/views/WorkspaceView.vue
 git commit -m "feat(panel): 证据页新增原文摘录区"
 ```
@@ -2229,7 +2229,7 @@ git commit -m "feat(api): 每轮把患者档案注入状态，红旗与禁忌可
 ## Task 20: 改造 `safety_rules.json` 并重导发布包
 
 **Files:**
-- Modify: `D:\workspace\src\tcm\tcm_experiments\knowledge\safety_rules.json`（分支 `release/prelim`）
+- Modify: `tcm_experiments/knowledge/safety_rules.json`（分支 `release/prelim`）
 - 产物：`dist/bundle-2026.11.29.4`
 
 **Step 1: 按映射表改数据**
@@ -2245,7 +2245,7 @@ git commit -m "feat(api): 每轮把患者档案注入状态，红旗与禁忌可
 查原子 id：
 
 ```bash
-cd /d/workspace/src/tcm/tcm_experiments && python -c "
+cd tcm_experiments && python -c "
 import json
 atoms=json.load(open('knowledge/l1_symptoms.json',encoding='utf-8'))['symptoms']
 print([a['id'] for a in atoms if a['name']=='潮热盗汗'])
@@ -2255,7 +2255,7 @@ print([a['id'] for a in atoms if a['name']=='潮热盗汗'])
 **Step 2: 重导发布包**
 
 ```bash
-cd /d/workspace/src/tcm/tcm_experiments
+cd tcm_experiments
 git branch --show-current   # 必须是 release/prelim
 python etl/export_bundle.py --out dist/bundle-2026.11.29.4 --version 2026.11.29.4
 python -c "
@@ -2269,10 +2269,10 @@ Expected: 9 个文件，`counts` 与上一版一致（原子/证型数没变）
 **Step 3: 后端 bootstrap 重导图**
 
 ```bash
-cd /d/workspace/src/tcm/tcm_backend/inference
+cd tcm_backend/inference
 PYTHONPATH=src ./.venv/Scripts/python.exe -c "
 from tcm_inference.bundle import load_bundle
-b=load_bundle('D:/workspace/src/tcm/tcm_experiments/dist/bundle-2026.11.29.4')
+b=load_bundle('tcm_experiments/dist/bundle-2026.11.29.4')
 safety=b.path('knowledge/safety_rules.json').read_text(encoding='utf-8')
 import json,collections
 rules=json.loads(safety)['symptom_taboo']['rules']
@@ -2290,10 +2290,10 @@ mv .env .env.bak && ./.venv/Scripts/python.exe -m pytest -q ; mv .env.bak .env
 **Step 5: Commit（两个仓库分别提交）**
 
 ```bash
-cd /d/workspace/src/tcm/tcm_experiments
+cd tcm_experiments
 git add knowledge/safety_rules.json && git commit -m "data(safety): 24 条禁忌改为原子/证型/档案触发"
 
-cd /d/workspace/src/tcm/tcm_backend/inference
+cd tcm_backend/inference
 git add -A && git commit -m "chore: 发布包升到 2026.11.29.4"
 ```
 
@@ -2304,7 +2304,7 @@ git add -A && git commit -m "chore: 发布包升到 2026.11.29.4"
 **Files:**
 - Modify: `docs/api.md`（快照示例、工具表）
 - Modify: `docs/architecture.md`（若描述典籍判定）
-- Modify: `D:\workspace\src\tcm\tcm_experiments\docs\ISSUE_REGISTER_2026-11-29.md`（A8/A13/A14/A15 标已修）
+- Modify: `tcm_experiments/docs/ISSUE_REGISTER_2026-11-29.md`（A8/A13/A14/A15 标已修）
 
 **Step 1: 扫文档残留**
 
@@ -2326,10 +2326,10 @@ Expected: 逐条改成新口径（`ancient` 只含已选方、库外表述走 `o
 **Step 4: 全量 + 前端构建 + 联调**
 
 ```bash
-cd /d/workspace/src/tcm/tcm_backend/inference
+cd tcm_backend/inference
 mv .env .env.bak && ./.venv/Scripts/python.exe -m pytest -q ; mv .env.bak .env
 
-cd /d/workspace/src/tcm/tcm_frontend && npm run build
+cd tcm_frontend && npm run build
 ```
 
 启动两个进程后手工走一遍：

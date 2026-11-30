@@ -19,7 +19,7 @@ from tcm_inference.graph.memory import InMemoryRepository
 from tcm_inference.service import InferenceService
 
 CASES = Path(__file__).parent / "fixtures" / "gold_cases.jsonl"
-DEFAULT_BUNDLE = Path("D:/workspace/src/tcm/dist/bundle-2026.11.23.1")
+DEFAULT_BUNDLE = Path("../../tcm_experiments/dist/bundle-2026.11.23.1")
 
 # 原型基准；断言用绝对值，fixture 或步骤退化都会立刻变红。
 EXPECTED_TOP1 = 51

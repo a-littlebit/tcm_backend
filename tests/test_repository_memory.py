@@ -10,7 +10,7 @@ import pytest
 BUNDLE = Path(
     os.environ.get(
         "TCM_BUNDLE_DIR",
-        "D:/workspace/src/tcm/dist/bundle-2026.11.23.1",
+        "../../tcm_experiments/dist/bundle-2026.11.23.1",
     )
 )
 

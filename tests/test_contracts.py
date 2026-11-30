@@ -15,7 +15,7 @@ import pytest
 
 from tcm_inference.contracts import ContractError, load_tongue_payload
 
-DEFAULT_BUNDLE = Path("D:/workspace/src/tcm/dist/bundle-2026.11.23.1")
+DEFAULT_BUNDLE = Path("../../tcm_experiments/dist/bundle-2026.11.23.1")
 
 
 def _payload(**overrides) -> dict:

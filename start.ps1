@@ -36,7 +36,7 @@
     .\start.ps1 -Port 8010 -Reload
 
 .EXAMPLE
-    .\start.ps1 -BundleDir D:\workspace\src\tcm\tcm_experiments\dist\bundle-2026.11.29.4 -NoWeb
+    .\start.ps1 -BundleDir ../../tcm_experiments/dist/bundle-2026.11.29.4 -NoWeb
 #>
 [CmdletBinding()]
 param(

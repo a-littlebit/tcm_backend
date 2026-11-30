@@ -1,6 +1,6 @@
 """ONNX 导出与 sentence-transformers 的一致性校验（用 py310 跑）。
 
-    PYTHONPATH=src /d/workspace/env/miniconda3/envs/py310/python.exe -m etl.compare_onnx
+    PYTHONPATH=src python -m etl.compare_onnx
 
 同一个模型两条路径：sentence-transformers（torch）作为基准，ONNX 作为产物。
 导出若改动了 pooling 或归一化，余弦会立刻掉下来，因此门限取 0.999。

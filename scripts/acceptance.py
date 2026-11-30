@@ -38,7 +38,7 @@ from tcm_inference.domain.result import DiagnosisSnapshot  # noqa: E402
 from tcm_inference.graph.memory import InMemoryRepository  # noqa: E402
 from tcm_inference.service import InferenceService  # noqa: E402
 
-DEFAULT_BUNDLE = Path("D:/workspace/src/tcm/dist/bundle-2026.11.23.1")
+DEFAULT_BUNDLE = Path("../../tcm_experiments/dist/bundle-2026.11.23.1")
 CASES = ROOT / "tests" / "fixtures" / "gold_cases.jsonl"
 VECTORS_NAME = "vectors.npy"
 VECTORS_MANIFEST_NAME = "vectors.manifest.json"

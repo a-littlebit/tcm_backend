@@ -33,8 +33,10 @@ def _questions_from_candidates(
     limit: int = MAX_QUESTIONS,
     asked: set[str] | None = None,
     explore: int = 0,
+    denied: set[str] | None = None,
 ) -> list[str]:
     asked = asked or set()
+    denied = denied or set()
     pool = list(candidates)
     normal = [c for c in pool if not getattr(c, "gate_relaxed", False)] or pool
     ranked = normal[:3]
@@ -47,6 +49,8 @@ def _questions_from_candidates(
             text = (e.text or "").strip()
             if not text or not e.matched_atoms:
                 continue  # 没有对应原子的判据项问不出来，也无法判定
+            if e.matched_atoms and all(a in denied for a in e.matched_atoms):
+                continue  # 患者已全部否认，不再问
             if text in asked:
                 continue
             st = stats.setdefault(text, {"shared": 0, "primary": 0, "rank": i})
@@ -86,6 +90,8 @@ def _questions_from_candidates(
                     or e.kind not in ("primary", "secondary")
                 ):
                     continue
+                if e.matched_atoms and all(a in denied for a in e.matched_atoms):
+                    continue  # 患者已全部否认，不再问
                 if text in asked or text in core or text in front:
                     continue
                 front.append(text)
@@ -133,7 +139,9 @@ def run(
         asked_set.update(prev.questions)
 
     questions = _questions_from_candidates(
-        candidates, limit=limit, asked=asked_set, explore=explore
+        candidates, limit=limit, asked=asked_set, explore=explore,
+        denied={aid for aid, ev in state.evidence.items()
+                if ev.status == "denied_by_agent"},
     )
     request = FollowupRequest(
         questions=tuple(questions),

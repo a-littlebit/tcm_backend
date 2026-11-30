@@ -137,4 +137,4 @@ uv run pytest          # conda 环境下对应 python -m pytest
 
 ## 资产获取
 
-网盘链接见工作区根目录 `ASSET_LINKS.md`，链接待回填。
+网盘资产包：`tcm_inference_backend_assets_2026-11-30.zip`。百度网盘 [tcm_netdisk](https://pan.baidu.com/s/1TCW1O7FQbFr1inlm1aJPLg?pwd=sd2q)，提取码 `sd2q`。下载后解压到 `D:/workspace/src/tcm/` 根目录。

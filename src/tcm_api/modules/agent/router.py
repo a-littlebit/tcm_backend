@@ -12,6 +12,7 @@ from .schemas import (
     CreateSessionRequest,
     EmrPatch,
     EvidencePatch,
+    FormulaSelectionPatch,
     MessageRequest,
     ModalityRequest,
 )
@@ -118,6 +119,16 @@ async def patch_evidence(
     doctor: Doctor = Depends(current_doctor),
 ) -> dict:
     return await AgentService(container).patch_evidence(session_id, body, doctor)
+
+
+@router.patch("/sessions/{session_id}/formula-selection")
+async def patch_formula_selection(
+    session_id: str,
+    body: FormulaSelectionPatch,
+    container: Container = Depends(get_container),
+    doctor: Doctor = Depends(current_doctor),
+) -> dict:
+    return await AgentService(container).select_formula(session_id, body, doctor)
 
 
 @router.patch("/sessions/{session_id}/emr")

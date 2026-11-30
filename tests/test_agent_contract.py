@@ -20,7 +20,7 @@ from tcm_inference.domain.evidence import Evidence
 VIEW_KEYS = {
     "session_id", "stage", "version", "active_run", "frozen",
     "messages", "evidence", "other_mentions",
-    "diagnosis", "followup", "formulas", "ancient", "emr",
+    "diagnosis", "followup", "formulas", "ancient", "selected_formula", "emr",
 }
 
 
@@ -51,7 +51,7 @@ def test_view_has_contract_keys(store) -> None:
     }
     assert set(payload["diagnosis"]) == {
         "top", "candidates", "sufficiency", "confirmed_atoms",
-        "missing", "composite", "red_flags",
+        "missing", "evidence", "composite", "red_flags",
     }
     assert set(payload["formulas"]) == {
         "syndrome", "tier", "primary", "backup", "blocked", "can_prescribe", "warnings",

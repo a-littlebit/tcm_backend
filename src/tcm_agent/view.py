@@ -16,7 +16,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from pydantic import BaseModel, Field
 
 from tcm_inference.domain.result import DiagnosisSnapshot
-from tcm_inference.domain.state import Stage
+from tcm_inference.domain.state import SelectedFormula, Stage
 from tcm_inference.steps.base import FollowupRequest, Result
 from tcm_inference.steps.formulas import sufficiency
 
@@ -60,6 +60,7 @@ class DiagnosisView(BaseModel):
     sufficiency: str = "insufficient"
     confirmed_atoms: int = 0
     missing: list[str] = []
+    evidence: list[dict] = []
     composite: dict | None = None
     red_flags: list[str] = []
 
@@ -100,6 +101,7 @@ class SessionView(BaseModel):
     followup: FollowupView = Field(default_factory=FollowupView)
     formulas: FormulaView = Field(default_factory=FormulaView)
     ancient: list[AncientView] = []
+    selected_formula: SelectedFormula | None = None
     emr: EmrDocument | None = None
 
 
@@ -172,6 +174,20 @@ def _diagnosis(state: AgentState, deps: Any) -> DiagnosisView:
         return DiagnosisView(red_flags=flags)
 
     top = snap.top
+    atoms = deps.repo.atoms()
+    evidence = [
+        {
+            "kind": item.kind,
+            "text": item.text,
+            "satisfied": item.satisfied,
+            "hit_names": [
+                atoms[atom_id]["name"] if atom_id in atoms else atom_id
+                for atom_id in item.satisfied_by
+            ],
+            "missing": list(item.missing),
+        }
+        for item in top.evidence
+    ] if top is not None else []
     enough, confirmed = sufficiency(inference, deps)
     return DiagnosisView(
         top=(
@@ -198,6 +214,7 @@ def _diagnosis(state: AgentState, deps: Any) -> DiagnosisView:
         sufficiency="sufficient" if enough else "insufficient",
         confirmed_atoms=confirmed,
         missing=list(top.missing_for_confirm) if top is not None else [],
+        evidence=evidence,
         composite=snap.composite.model_dump() if snap.composite is not None else None,
         red_flags=flags,
     )
@@ -279,5 +296,6 @@ def from_state(state: AgentState, deps: Any) -> SessionView:
         followup=_followup(state),
         formulas=_formulas(state),
         ancient=_ancient(state),
+        selected_formula=inference.selected_formula,
         emr=state.get("emr"),
     )

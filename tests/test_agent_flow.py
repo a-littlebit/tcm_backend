@@ -389,8 +389,10 @@ def test_finished_session_rejects_further_writes(fake_deps, tmp_path) -> None:
     store2 = SessionStore(fake_deps, frozen_llm, db_path=db)
     events = asyncio.run(run_turn(store2.get("s1"), "再加一个症状"))
 
-    assert frozen_llm.bound == [], "冻结后不应绑定任何工具"
-    assert [e["type"] for e in events][-1] == "done"
+    assert frozen_llm.bound == [], "冻结后不应进入图，也不应绑定任何工具"
+    assert frozen_llm.messages_seen == [], "冻结后不应调用模型"
+    assert events[-1]["type"] == "error"
+    assert events[-1]["code"] == "session_frozen"
     assert store2.get("s1").snapshot().stage == Stage.COMPLETED.value
     store2.close()
 

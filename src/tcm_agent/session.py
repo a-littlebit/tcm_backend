@@ -239,6 +239,14 @@ class Session:
         if not content:
             yield events.error("empty_text", "请输入内容后再发送")
             return
+        # 冻结优先级最高：不让新回合进入图，否则 LLM 会反复拿到 frozen 工具信封。
+        stage = self.values()["inference"].stage
+        if stage in FROZEN_STAGES:
+            yield events.error(
+                "session_frozen",
+                f"会话已{'中断' if stage == Stage.HALTED else '结束'}，请新建会话",
+            )
+            return
         if self._lock.locked():
             yield events.error("session_busy", "本会话还有一轮未结束，请稍候")
             return

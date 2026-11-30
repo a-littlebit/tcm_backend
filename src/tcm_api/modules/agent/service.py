@@ -10,6 +10,7 @@ import json
 import re
 
 from tcm_agent.session import Session, SessionWriteRejected
+from tcm_agent.state import FROZEN_STAGES
 from tcm_inference.domain.evidence import Evidence
 from tcm_inference.domain.state import SelectedFormula, Stage
 
@@ -120,6 +121,13 @@ class AgentService:
             raise ApiError(409, "session_busy", "本会话还有一轮未结束")
         if self._container.llm is None:
             raise ApiError(503, "llm_unavailable", "服务未配置可用的大模型，暂不能对话")
+        stage = session.values()["inference"].stage
+        if stage in FROZEN_STAGES:
+            raise ApiError(
+                409,
+                "session_frozen",
+                f"会话已{'中断' if stage == Stage.HALTED else '结束'}，请新建会话",
+            )
 
         turn = int(session.values().get("turn") or 0) + 1
         self._container.db.touch_session(session_id)   # 列表按活跃时间排序

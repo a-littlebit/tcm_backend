@@ -44,6 +44,11 @@ class AddSymptomsArgs(BaseModel):
     items: list[SymptomItem] = Field(min_length=1, description="要录入的症状")
 
 
+class ExcludeSymptomArgs(BaseModel):
+    items: list[SymptomItem] = Field(min_length=1, description="患者明确否认的症状")
+    reason: str = Field(default="", description="否认理由，留痕用")
+
+
 class RemoveSymptomArgs(BaseModel):
     atom_id: str = Field(description="要撤回的原子 id")
     reason: str = Field(default="", description="撤回原因，写进审计")
@@ -156,6 +161,45 @@ def build_add(deps: Deps) -> ToolSpec:
         name="add_symptoms",
         description=TOOL_DESCRIPTIONS["add_symptoms"],
         args_model=AddSymptomsArgs,
+        handler=handler,
+    )
+
+
+def build_exclude(deps: Deps) -> ToolSpec:
+    def handler(state: AgentState, args: ExcludeSymptomArgs) -> ToolOutcome:
+        require_tools(state, "exclude_symptom")
+        require_editable(state)
+
+        current = state["inference"]
+        denied: list[str] = []
+        for item in args.items:
+            atom_id = resolve_atom(deps.repo, item.atom_id, item.name)
+            current = current.with_evidence(Evidence(
+                atom_id=atom_id,
+                source="agent",
+                status="denied_by_agent",
+                confidence=1.0,
+                raw=(item.raw or "").strip() or None,
+                reason=args.reason,
+            ))
+            denied.append(atom_id)
+
+        flagged = redflag_step.run(current, deps, current.profile)
+        halted = flagged.stage == Stage.HALTED
+        outcome = success(
+            flagged,
+            f"记录患者否认 {len(denied)} 项（不参与辨证）" + ("，命中红旗，已中断" if halted else ""),
+            denied=denied,
+            reason=args.reason,
+            halted=halted,
+            red_flags=[hit.text for hit in flagged.red_flags],
+        )
+        return _outcome_with_update(outcome, state, flagged)
+
+    return ToolSpec(
+        name="exclude_symptom",
+        description=TOOL_DESCRIPTIONS["exclude_symptom"],
+        args_model=ExcludeSymptomArgs,
         handler=handler,
     )
 

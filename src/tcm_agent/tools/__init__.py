@@ -26,6 +26,7 @@ def build_registry(deps: Deps) -> dict[str, ToolSpec]:
     specs = [
         recall_tools.build(deps),
         evidence_tools.build_add(deps),
+        evidence_tools.build_exclude(deps),
         evidence_tools.build_remove(deps),
         evidence_tools.build_record_mention(deps),
         evidence_tools.build_forget_mention(deps),

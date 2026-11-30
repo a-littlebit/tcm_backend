@@ -198,6 +198,12 @@ TOOL_DESCRIPTIONS = {
         "对不上原子的说法用 record_other_mention，不要塞进这里。"
         "uncertain=true 表示患者语气含糊。录入后系统会清空下游结论并跑红旗检查。"
     ),
+    "exclude_symptom": (
+        "记录患者明确否认的症状（如「没有胃胀」）。必须给库内精确 atom_id 或 name，"
+        "拿不准先 recall_atoms。raw 填患者原话，reason 填理由。"
+        "否认项不参与辨证，只用于避免重复追问与病历留痕；患者后来又说有时，"
+        "直接用 add_symptoms 录入即可覆盖。"
+    ),
     "remove_symptom": (
         "撤回本次会话里由 Agent 录入的症状。只对 source=agent 的证据生效；"
         "医生点选或仪器识别的证据需要医生在面板上确认，工具只会返回提示。"

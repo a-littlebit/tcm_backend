@@ -31,15 +31,15 @@ class AgentState(TypedDict):
 # 再写「本阶段可做 / 不可做」—— 工具集合本身就是约束。
 STAGE_TOOLS: dict[Stage, tuple[str, ...]] = {
     Stage.CREATED: (
-        "recall_atoms", "add_symptoms", "remove_symptom",
+        "recall_atoms", "add_symptoms", "exclude_symptom", "remove_symptom",
         "record_other_mention", "forget_other_mention", "diagnose",
     ),
     Stage.NORMALIZED: (
-        "recall_atoms", "add_symptoms", "remove_symptom",
+        "recall_atoms", "add_symptoms", "exclude_symptom", "remove_symptom",
         "record_other_mention", "forget_other_mention", "diagnose",
     ),
     Stage.AWAITING_FOLLOWUP: (
-        "recall_atoms", "add_symptoms", "remove_symptom",
+        "recall_atoms", "add_symptoms", "exclude_symptom", "remove_symptom",
         "record_other_mention", "forget_other_mention", "diagnose",
     ),
     Stage.DIAGNOSED: (

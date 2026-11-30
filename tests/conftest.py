@@ -176,6 +176,7 @@ class FakeRepo:
         return SAFETY
 
     # ---- 新协议：只出数据形状，判定留在调用方 ----
+    @property
     def atom_groups(self) -> dict[str, list[str]]:
         return {}
 

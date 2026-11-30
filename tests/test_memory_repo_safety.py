@@ -35,7 +35,7 @@ def test_taboo_rules(repo):
 
 def test_red_flags_and_groups(repo):
     assert len(repo.red_flags()) == 12
-    assert "G_胃脘痞胀" in repo.atom_groups()
+    assert "G_胃脘痞胀" in repo.atom_groups
 
 
 def test_pregnancy_and_processing(repo):

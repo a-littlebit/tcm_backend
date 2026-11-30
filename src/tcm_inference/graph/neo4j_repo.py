@@ -231,6 +231,7 @@ class Neo4jRepository:
         ]
 
     # ---- 协议新接口 ----
+    @cached_property
     def atom_groups(self) -> dict[str, list[str]]:
         groups: dict[str, list[str]] = {}
         for row in self._read(ATOM_GROUPS_QUERY):

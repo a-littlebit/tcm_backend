@@ -26,6 +26,7 @@ class FakeRepo:
         self._groups = groups or {}
         self._atoms = atoms or {}
 
+    @property
     def atom_groups(self):
         return self._groups
 

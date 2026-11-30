@@ -144,6 +144,7 @@ class FakeRepo:
             for rf in self._red_flags
         ]
 
+    @property
     def atom_groups(self) -> dict[str, list[str]]:
         return {}
 

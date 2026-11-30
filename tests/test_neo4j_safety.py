@@ -53,7 +53,7 @@ def test_taboo_rules_filtered_by_formula(repo):
 
 def test_red_flags_and_groups(repo):
     assert len(repo.red_flags()) == 12
-    groups = repo.atom_groups()
+    groups = repo.atom_groups
     assert "G_胃脘痞胀" in groups
     assert set(groups["G_胃脘痞胀"]) == {"L1-S001", "L1-S002"}
 

@@ -94,6 +94,7 @@ class InMemoryRepository:
         ]
 
     # ---- 协议新接口 ----
+    @cached_property
     def atom_groups(self) -> dict[str, list[str]]:
         atoms = self._atom_index
         groups: dict[str, list[str]] = {}

@@ -171,7 +171,7 @@ def diagnose(
     """
     del profile  # 当前原型判据不使用人口学信息
     by_atom = _hits_by_atom(hits)
-    groups = repo.atom_groups()
+    groups = repo.atom_groups
     rows: list[tuple[Candidate, bool]] = []
 
     for syn in repo.syndromes():

@@ -29,6 +29,8 @@ async def test_emr_generated_before_finish(fake_deps, tmp_path) -> None:
         ]),
         tool("diagnose"),
         tool("recommend_formulas"),
+        say("已出方，请在方剂面板选方"),
+        # 选方后再生成病历
         tool("generate_emr"),
         tool("finish"),
         say("病历已生成"),
@@ -44,6 +46,17 @@ async def test_emr_generated_before_finish(fake_deps, tmp_path) -> None:
             json={"text": "胃隐隐作痛，按着舒服"}, headers=headers,
         ) as response:
             frames = await parse_frames(response)
+        # 医生在方剂面板选方（与前端调用同一个 PATCH）
+        selection = await client.patch(
+            f"/api/v1/sessions/{sid}/formula-selection",
+            json={"name": "半夏泻心汤"}, headers=headers,
+        )
+        assert selection.status_code == 200
+        async with client.stream(
+            "POST", f"/api/v1/sessions/{sid}/messages",
+            json={"text": "生成病历"}, headers=headers,
+        ) as response:
+            frames.extend(await parse_frames(response))
         view = (await client.get(f"/api/v1/sessions/{sid}", headers=headers)).json()
 
     names = [name for name, _ in frames]

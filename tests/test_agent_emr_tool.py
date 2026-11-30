@@ -12,7 +12,7 @@ from tcm_inference.domain.result import (
     FormulaItem,
     Result,
 )
-from tcm_inference.domain.state import Stage
+from tcm_inference.domain.state import SelectedFormula, Stage
 
 
 def _state(*, stage=Stage.FORMULATED, with_formula=True):
@@ -36,6 +36,12 @@ def _state(*, stage=Stage.FORMULATED, with_formula=True):
     inference = inference.model_copy(
         update={"diagnosis": DiagnosisSnapshot(candidates=[candidate], top=candidate)}
     )
+    # 医生选方是 generate_emr 的前置条件；with_formula=False 用来单测「尚未出方」，
+    # 因此选方始终给出，只把出方结果撤掉。
+    inference = inference.model_copy(update={"selected_formula": SelectedFormula(
+        name="半夏泻心汤", source="guideline", origin="primary",
+        composition=("半夏", "干姜", "黄连"), dosage="每日1剂，水煎分服",
+    )})
     if with_formula:
         inference = inference.model_copy(update={"formulas": Result(
             tier="confirmed", syndrome="寒热错杂", syndrome_id="S-01",

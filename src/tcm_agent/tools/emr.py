@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pydantic import BaseModel, Field
 
 from tcm_inference.domain.result import Result
-from tcm_inference.domain.state import Stage
+from tcm_inference.domain.state import SelectedFormula, Stage
 from tcm_inference.steps.base import Deps
 
 from ..emr import EmrDocument
@@ -118,25 +118,24 @@ def _present_illness(state: AgentState, deps: Deps) -> str:
     return "；".join(parts) + "。" if parts else ""
 
 
-def _prescription(result: Result) -> str:
-    if not result.primary:
-        return ""
-    formula = result.primary[0]
-    lines = [formula.name]
-    if formula.composition:
-        lines.append("组成：" + "、".join(formula.composition))
-    if formula.dosage:
-        lines.append("用法：" + formula.dosage)
-    if formula.course:
-        lines.append("疗程：" + formula.course)
+def _prescription(selected: SelectedFormula) -> str:
+    lines = [selected.name]
+    if selected.composition:
+        lines.append("组成：" + "、".join(selected.composition))
+    if selected.dosage:
+        lines.append("用法：" + selected.dosage)
+    if selected.usage:
+        lines.append("服法：" + selected.usage)
     return "；".join(lines)
 
 
-def _advice(result: Result) -> str:
+def _advice(result: Result, selected: SelectedFormula) -> str:
     points = list(result.warnings)
     formula = result.primary[0] if result.primary else None
     if formula is not None:
         points.extend(formula.blocks)
+    if selected.source == "ancient" and selected.disclaimer:
+        points.append(selected.disclaimer)
     points.append(ADVICE_TAIL)
     return "；".join(dict.fromkeys(p for p in points if p))
 
@@ -155,7 +154,7 @@ def _diagnosis_text(name: str, syndrome: dict) -> str:
     return f"{base}；治法：{principle}" if principle else base
 
 
-def _sources(syndrome: dict, formula) -> list[dict]:
+def _sources(syndrome: dict, selected: SelectedFormula) -> list[dict]:
     rows = [
         {
             "kind": "syndrome",
@@ -168,9 +167,9 @@ def _sources(syndrome: dict, formula) -> list[dict]:
     ]
     rows.append({
         "kind": "formula",
-        "name": formula.name,
-        "evidence": formula.evidence_level,
-        "strength": formula.strength,
+        "name": selected.name,
+        "evidence": getattr(selected, "evidence_level", ""),
+        "strength": getattr(selected, "strength", ""),
     })
     return rows
 
@@ -181,6 +180,12 @@ def build(deps: Deps) -> ToolSpec:
         require_stage(state, Stage.FORMULATED)
 
         inference = state["inference"]
+        selected = inference.selected_formula
+        if selected is None:
+            raise ToolError(
+                "no_formula_selected", "请先在方剂面板选一首方再生成病历"
+            )
+
         snapshot = inference.diagnosis
         result = inference.formulas
         if snapshot is None or snapshot.top is None:
@@ -194,20 +199,19 @@ def build(deps: Deps) -> ToolSpec:
             timezone.utc).isoformat(timespec="seconds")
 
         syndrome = _syndrome(deps, snapshot.top.syndrome_id)
-        formula = result.primary[0]
         doc = EmrDocument(
             chief_complaint=_chief_complaint(state, deps, args.chief_complaint),
             present_illness=_present_illness(state, deps),
             diagnosis=_diagnosis_text(snapshot.top.name, syndrome),
             treatment_principle=str(syndrome.get("treatment_principle") or ""),
-            prescription=_prescription(result),
-            advice=_advice(result),
-            sources=_sources(syndrome, formula),
+            prescription=_prescription(selected),
+            advice=_advice(result, selected),
+            sources=_sources(syndrome, selected),
             generated_at=generated_at,
             edited_at=None,
             version=version,
         )
-        summary = f"已生成病历：{snapshot.top.name}／{formula.name}"
+        summary = f"已生成病历：{snapshot.top.name}／{selected.name}"
         envelope = success(state, summary, emr=doc.model_dump())
         return ToolOutcome(
             ok=True,

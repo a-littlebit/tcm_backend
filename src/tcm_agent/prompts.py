@@ -178,6 +178,11 @@ def render_context(state: InferenceState, deps) -> str:
 
     if stage in (Stage.DIAGNOSED, Stage.FORMULATED, Stage.COMPLETED):
         lines.extend(_diagnosis_lines(state, deps))
+        selected = state.selected_formula
+        if selected is not None:
+            lines.append(
+                f"【已选方】{selected.name}（{selected.source}/{selected.origin}）"
+            )
 
     if stage in (Stage.FORMULATED, Stage.COMPLETED):
         lines.extend(_formula_lines(state))
@@ -265,6 +270,7 @@ TOOL_DESCRIPTIONS = {
         "**主诉要你自己写**：一句话概括主要症状与病程（如「胃脘胀痛反复 3 个月」），"
         "不要照抄患者第一句话，也不要把寒暄当主诉；留空会退回取第一条患者消息。"
         "只在已出方后可用；重复调用会覆盖上一份。"
+        "调用前先让医生在方剂面板选方；未选会报错。"
         "医生说“写病历/生成病历/开病历”时调用它。"
     ),
 }

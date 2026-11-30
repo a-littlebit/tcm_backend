@@ -214,13 +214,13 @@ TOOL_DESCRIPTIONS = {
         "只返回候选，不写入任何状态。拿到候选后再用 add_symptoms 录入，症状名要逐字照抄候选里的名称。"
     ),
     "add_symptoms": (
-        "录入症状。每项给 atom_id（优先）或 name——name 必须与知识库原子名**逐字一致**，"
+        "录入症状。每项只给 name——必须与知识库原子名**逐字一致**（不要传 atom_id），"
         "拿不准就先 recall_atoms 看候选。raw 填患者原话片段。"
         "对不上原子的说法用 record_other_mention，不要塞进这里。"
         "uncertain=true 表示患者语气含糊。录入后系统会清空下游结论并跑红旗检查。"
     ),
     "exclude_symptom": (
-        "记录患者明确否认的症状（如「没有胃胀」）。必须给库内精确 atom_id 或 name，"
+        "记录患者明确否认的症状（如「没有胃胀」）。只给库内精确 name（不要传 atom_id），"
         "拿不准先 recall_atoms。raw 填患者原话，reason 填理由。"
         "否认项不参与辨证，只用于避免重复追问与病历留痕；患者后来又说有时，"
         "直接用 add_symptoms 录入即可覆盖。"

@@ -33,7 +33,6 @@ from .base import (
 
 
 class SymptomItem(BaseModel):
-    atom_id: str | None = Field(default=None, description="知识库原子 id，如 L1-S001")
     name: str | None = Field(
         default=None, description="症状名，须与知识库原子名逐字一致"
     )
@@ -95,7 +94,7 @@ def _merge_one(
 ) -> tuple[InferenceState, str, str]:
     """录入一项。返回 ``(新状态, 标记, atom_id)``。"""
     raw = (item.raw or "").strip() or None
-    atom_id = resolve_atom(repo, item.atom_id, item.name)
+    atom_id = resolve_atom(repo, None, item.name)
 
     existing = state.evidence.get(atom_id)
     if existing is not None and existing.active and existing.source != "agent":
@@ -126,6 +125,20 @@ def _outcome_with_update(
     )
 
 
+def _modality_reminders(state: InferenceState, repo) -> list[str]:
+    """舌象/脉象缺失时给 Agent 的提醒文案（只读证据，不写状态）。"""
+    axes = {
+        repo.atoms().get(aid, {}).get("axis")
+        for aid in state.active_ids()
+    }
+    reminders: list[str] = []
+    if "舌象" not in axes:
+        reminders.append("请提醒用户录入舌象")
+    if "脉象" not in axes:
+        reminders.append("请提醒用户录入脉象")
+    return reminders
+
+
 def build_add(deps: Deps) -> ToolSpec:
     def handler(state: AgentState, args: AddSymptomsArgs) -> ToolOutcome:
         require_tools(state, "add_symptoms")
@@ -149,6 +162,7 @@ def build_add(deps: Deps) -> ToolSpec:
             parts.append("命中红旗，已中断")
 
         suggested = [] if halted else suggest_next_atoms(flagged, deps.repo, added)
+        reminders = _modality_reminders(flagged, deps.repo)
         outcome = success(
             flagged,
             "，".join(parts),
@@ -157,6 +171,7 @@ def build_add(deps: Deps) -> ToolSpec:
             halted=halted,
             red_flags=[hit.text for hit in flagged.red_flags],
             **({"suggested_atoms": suggested} if suggested else {}),
+            **({"reminders": reminders} if reminders else {}),
         )
         return _outcome_with_update(outcome, state, flagged)
 
@@ -176,7 +191,7 @@ def build_exclude(deps: Deps) -> ToolSpec:
         current = state["inference"]
         denied: list[str] = []
         for item in args.items:
-            atom_id = resolve_atom(deps.repo, item.atom_id, item.name)
+            atom_id = resolve_atom(deps.repo, None, item.name)
             current = current.with_evidence(Evidence(
                 atom_id=atom_id,
                 source="agent",

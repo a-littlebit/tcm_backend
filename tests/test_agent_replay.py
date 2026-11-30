@@ -52,8 +52,9 @@ def _cases() -> list[dict]:
 class OracleLLM:
     """按「原子 → 辨证 → 出方 → 收尾」的最短路径回话，不看模型输出。"""
 
-    def __init__(self, atom_ids: list[str]) -> None:
+    def __init__(self, atom_ids: list[str], atoms: dict | None = None) -> None:
         self.atom_ids = atom_ids
+        self.names = {aid: rec["name"] for aid, rec in (atoms or {}).items()}
         self.step = 0
 
     def bind_tools(self, specs: list[dict]):
@@ -65,7 +66,7 @@ class OracleLLM:
         if self.step == 1:
             return AIMessage(content="", tool_calls=[{
                 "name": "add_symptoms",
-                "args": {"items": [{"atom_id": aid} for aid in self.atom_ids]},
+                "args": {"items": [{"name": self.names.get(aid, aid)} for aid in self.atom_ids]},
                 "id": "c1",
             }])
         if self.step == 2:
@@ -83,7 +84,7 @@ def _run_case(case: dict, repo) -> tuple[dict, dict]:
 
     # 文本→原子的结果已离线冻结在 case 里（运行期不再做词法解析）
     atom_ids = [a["id"] for a in case.get("atoms") or []]
-    llm = OracleLLM(atom_ids)
+    llm = OracleLLM(atom_ids, repo.atoms())
     store = SessionStore(deps, llm)
     session = store.create(str(case["id"]))
 

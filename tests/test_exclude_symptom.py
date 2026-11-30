@@ -17,7 +17,7 @@ def _state():
 
 def test_exclude_writes_denied_with_reason(fake_deps):
     args = ExcludeSymptomArgs(**{
-        "items": [{"atom_id": "L1-S001", "raw": "没有胃胀"}],
+        "items": [{"name": "胃脘隐痛", "raw": "没有胃胀"}],
         "reason": "患者否认",
     })
     outcome = build_exclude(fake_deps).handler(_state(), args)
@@ -41,12 +41,12 @@ def test_exclude_rejects_unknown_name(fake_deps):
 
 def test_denied_is_overridden_by_add_symptoms(fake_deps):
     out = build_exclude(fake_deps).handler(_state(), ExcludeSymptomArgs(**{
-        "items": [{"atom_id": "L1-S001", "raw": "没有胃胀"}],
+        "items": [{"name": "胃脘隐痛", "raw": "没有胃胀"}],
         "reason": "患者否认",
     }))
     st = dict(_state(), inference=out.update["inference"])
     add = build_add(fake_deps).handler(st, AddSymptomsArgs(**{
-        "items": [{"atom_id": "L1-S001", "raw": "其实有"}],
+        "items": [{"name": "胃脘隐痛", "raw": "其实有"}],
     }))
     ev = add.update["inference"].evidence["L1-S001"]
     assert ev.status == "active"

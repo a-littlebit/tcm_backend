@@ -10,7 +10,7 @@ ingest → normalize → diagnose → followup → formulas → ancient
 Redis / 消息队列。仓库包含三层：`tcm_inference`（推理）、`tcm_agent`（医生端 Agent
 会话与工具）、`tcm_api`（HTTP 接口，见 `docs/api.md`）。
 
-## 目录
+## 目录结构
 
 ```
 inference/
@@ -31,27 +31,15 @@ inference/
 ├── contracts/             tongue_atoms.v1.json（与 tongue 共享的契约）
 ├── scripts/acceptance.py  发布包、图谱、向量、回放、静态检查统一验收
 ├── tests/                 单测 + 55 例 gold 回放 + 契约链路
-├── docs/                  架构、离线部署、取舍
+├── docs/                  文档索引、架构、接口、离线部署、取舍（见 docs/INDEX.md）
 ├── bundle/                发布包挂载点（.gitignore，不入库）
 └── artifacts/             向量与 ONNX 模型（.gitignore，不入库）
 ```
 
-## HTTP 服务
+## 快速开始
 
-```bash
-export TCM_API_DATA_DIR=./var
-uvicorn tcm_api.app:create_app --factory --port 8000 --workers 1
-curl -s localhost:8000/healthz
-```
-
-单 worker 是硬要求（进行中的轮次是进程内内存）。接口清单、SSE 帧格式与错误码见
-`docs/api.md`。
-
-首次使用需设置 `TCM_API_JWT_SECRET`（未配置会启动失败），然后注册医生账号并登录
-拿 token；登录后所有接口都要带 `Authorization: Bearer <token>`，会话必须先
-`POST /sessions` 创建，访问别人的会话返回 404。
-
-## Quickstart
+环境：仓库用 uv 管理 Python 3.12（`.venv`）。若使用 conda，先 `conda activate <env>`
+（需 Python 3.12），再把下面的 `uv run python` 换成 `python`；命令语义不变。
 
 ```bash
 # 1）安装（Python 3.12 由 uv 选用）
@@ -92,6 +80,20 @@ uv run python -m tcm_inference.cli version
 `diagnose` 至少需要 `--text` 或 `--tongue-json` 之一；两者可同时给。文本照常走
 四层匹配，舌象 payload 逐条转成 `source=tongue_model` 的证据后一起参与辨证。
 
+### 启动 HTTP 服务
+
+```bash
+export TCM_API_DATA_DIR=./var
+uvicorn tcm_api.app:create_app --factory --port 8000 --workers 1
+curl -s localhost:8000/healthz
+```
+
+单 worker 是硬要求（进行中的轮次是进程内内存）。首次使用需设置
+`TCM_API_JWT_SECRET`（未配置会启动失败），然后注册医生账号并登录拿 token；
+登录后所有接口都要带 `Authorization: Bearer <token>`，会话必须先 `POST /sessions`
+创建，访问别人的会话返回 404。Windows 本地可用 `./start.ps1`（双击 `start.cmd`
+等价），参数见 `docs/api.md`。
+
 ## 与 tongue 的关系
 
 两个项目**不直接交互**：没有 HTTP 调用，也不共享运行期进程。
@@ -113,7 +115,7 @@ tongue CLI --json  ──►  contracts/tongue_atoms.v1.json
 ## 测试
 
 ```bash
-uv run pytest
+uv run pytest          # conda 环境下对应 python -m pytest
 ```
 
 - 纯单测不依赖外部服务；
@@ -121,8 +123,18 @@ uv run pytest
 - `tests/test_contracts.py::test_cli_accepts_tongue_json_end_to_end` 需要发布包、
   向量与 Neo4j 同时就绪，任一缺失时自动 skip。
 
-## 文档
+## 文档导航
 
-- [`docs/architecture.md`](docs/architecture.md)：离线三步、在线状态机、LangChain 边界、2C2G 内存预算
-- [`docs/offline.md`](docs/offline.md)：发布包格式、manifest 字段、bootstrap 幂等与失败语义
-- [`docs/decisions.md`](docs/decisions.md)：关键取舍与支撑数字（来自原型实验）
+完整索引见 [docs/INDEX.md](docs/INDEX.md)。当前文档：
+
+- [docs/architecture.md](docs/architecture.md)：离线三步、在线状态机、LangChain 边界、2C2G 内存预算
+- [docs/api.md](docs/api.md)：接口清单、SSE 帧格式与错误码
+- [docs/offline.md](docs/offline.md)：发布包格式、manifest 字段、bootstrap 幂等与失败语义
+- [docs/decisions.md](docs/decisions.md)：关键取舍与支撑数字（来自原型实验）
+- [docs/agent-feedback-2026-11-24.md](docs/agent-feedback-2026-11-24.md)：真实会话的 12 条反馈与核验
+
+实施记录已归档至 `docs/archive/plans/` 与 `docs/archive/specs/`，不作为当前行为依据。
+
+## 资产获取
+
+网盘链接见工作区根目录 `ASSET_LINKS.md`，链接待回填。

@@ -60,6 +60,7 @@ class DiagnosisView(BaseModel):
     sufficiency: str = "insufficient"
     confirmed_atoms: int = 0
     missing: list[str] = []
+    evidence: list[dict] = []
     composite: dict | None = None
     red_flags: list[str] = []
 
@@ -173,6 +174,20 @@ def _diagnosis(state: AgentState, deps: Any) -> DiagnosisView:
         return DiagnosisView(red_flags=flags)
 
     top = snap.top
+    atoms = deps.repo.atoms()
+    evidence = [
+        {
+            "kind": item.kind,
+            "text": item.text,
+            "satisfied": item.satisfied,
+            "hit_names": [
+                atoms[atom_id]["name"] if atom_id in atoms else atom_id
+                for atom_id in item.satisfied_by
+            ],
+            "missing": list(item.missing),
+        }
+        for item in top.evidence
+    ] if top is not None else []
     enough, confirmed = sufficiency(inference, deps)
     return DiagnosisView(
         top=(
@@ -199,6 +214,7 @@ def _diagnosis(state: AgentState, deps: Any) -> DiagnosisView:
         sufficiency="sufficient" if enough else "insufficient",
         confirmed_atoms=confirmed,
         missing=list(top.missing_for_confirm) if top is not None else [],
+        evidence=evidence,
         composite=snap.composite.model_dump() if snap.composite is not None else None,
         red_flags=flags,
     )

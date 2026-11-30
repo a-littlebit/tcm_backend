@@ -62,6 +62,23 @@ def _symptom_line(state: InferenceState, repo: object) -> str:
     return "、".join(parts) if parts else "（暂无）"
 
 
+def _denied_line(state: InferenceState, repo: object) -> str:
+    """患者否认项：名字取词表，原话/理由取证据；只留痕，不参与辨证。"""
+    atoms = repo.atoms()  # type: ignore[attr-defined]
+    parts: list[str] = []
+    for atom_id, ev in state.evidence.items():
+        if ev.status != "denied_by_agent":
+            continue
+        record = atoms.get(atom_id)
+        if record is None:
+            continue
+        detail = "/".join(p for p in (ev.raw, ev.reason) if p)
+        parts.append(f"{record['name']}（{detail}）" if detail else record["name"])
+    if not parts:
+        return ""
+    return "患者否认（不参与辨证）：" + "、".join(parts)
+
+
 def _mention_line(state: InferenceState) -> str:
     texts = state.mention_texts()
     return "、".join(texts) if texts else ""
@@ -181,6 +198,10 @@ def render_context(state: InferenceState, deps) -> str:
 
     if stage == Stage.COMPLETED:
         lines.append("【说明】本次会话已结束并冻结，如需改动请新建会话。")
+
+    denied = _denied_line(state, repo)
+    if denied:
+        lines.append(denied)
 
     return "\n".join(lines)
 

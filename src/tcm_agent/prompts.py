@@ -37,6 +37,13 @@ SOURCE_LABEL = {
     "agent": "Agent提取",
 }
 
+EVIDENCE_KIND_LABEL = {
+    "primary": "主症",
+    "secondary": "次症",
+    "tongue": "舌象",
+    "pulse": "脉象",
+}
+
 STAGE_LABEL = {
     Stage.CREATED: "等待录入症状",
     Stage.NORMALIZED: "已录入症状，尚未辨证",
@@ -109,6 +116,22 @@ def _diagnosis_lines(state: InferenceState, deps) -> list[str]:
         f"出方充分性：{'充分' if enough else '不足'}（确证原子 {confirmed} 个）"
     )
     top = snap.top
+    if top is not None and top.evidence:
+        atoms = deps.repo.atoms()
+        parts: list[str] = []
+        for item in top.evidence:
+            label = EVIDENCE_KIND_LABEL.get(item.kind, item.kind)
+            if item.satisfied:
+                names = [
+                    atoms[a]["name"] if a in atoms else a for a in item.satisfied_by
+                ]
+                detail = "、".join(names) if names else "无"
+                parts.append(f"{label} {item.text} ✓（{detail}）")
+            else:
+                names = list(item.missing)
+                detail = "、".join(names) if names else "无"
+                parts.append(f"{label} {item.text} ✗（缺：{detail}）")
+        out.append("判据命中：" + "；".join(parts))
     if top is not None and top.missing_for_confirm:
         out.append("待补：" + "；".join(top.missing_for_confirm))
     if snap.composite is not None:

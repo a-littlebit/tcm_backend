@@ -32,6 +32,12 @@ class EvidencePatch(BaseModel):
     remove: list[EvidenceRemove] = Field(default_factory=list)
 
 
+class FormulaSelectionPatch(BaseModel):
+    """医生在方剂面板选一首方：只收候选方名，完整方信息由服务端解析。"""
+
+    name: str
+
+
 class EmrPatch(BaseModel):
     """病历正文局部更新：只改出现的字段，空串视为显式清空。"""
 

@@ -25,7 +25,7 @@ from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.errors import GraphRecursionError
 
-from tcm_inference.domain.state import Stage
+from tcm_inference.domain.state import AuditEvent, SelectedFormula, Stage
 from tcm_inference.steps import redflag as redflag_step
 from tcm_inference.steps.base import Deps
 
@@ -48,6 +48,7 @@ ALLOWED_MSGPACK_MODULES = [
     ("tcm_inference.domain.state", "Stage"),
     ("tcm_inference.domain.state", "AuditEvent"),
     ("tcm_inference.domain.state", "RedFlagHit"),
+    ("tcm_inference.domain.state", "SelectedFormula"),
     ("tcm_inference.domain.evidence", "Evidence"),
     ("tcm_inference.domain.evidence", "Mention"),
     ("tcm_inference.domain.profile", "PatientProfile"),
@@ -122,11 +123,16 @@ class Session:
 
     # ---- 面板写入（医生改证据 / 上传舌脉） ----
 
-    def _require_writable(self) -> None:
-        """写前置：不忙、不冻结、阶段可编辑。
+    def _require_writable(
+        self,
+        stages: tuple[Stage, ...] = EDITABLE_STAGES,
+        locked_hint: str = "证据已锁定，需医生先回退辨证",
+    ) -> None:
+        """写前置：不忙、不冻结、阶段在允许集合内。
 
         检查与提交之间没有 await，因此在事件循环里是原子的：不会出现
-        「检查通过后另一个请求插进来改状态」的窗口。
+        「检查通过后另一个请求插进来改状态」的窗口。选方发生在 FORMULATED，
+        不属于证据可编辑阶段，故调用方可传入自己的阶段集合与提示语。
         """
         if self._lock.locked():
             raise SessionWriteRejected("session_busy", "本会话还有一轮未结束")
@@ -136,10 +142,9 @@ class Session:
                 "session_frozen",
                 f"会话已{'中断' if stage == Stage.HALTED else '结束'}，证据冻结",
             )
-        if stage not in EDITABLE_STAGES:
+        if stage not in stages:
             raise SessionWriteRejected(
-                "stage_not_editable",
-                f"当前阶段 {stage.value} 证据已锁定，需医生先回退辨证",
+                "stage_not_editable", f"当前阶段 {stage.value} {locked_hint}"
             )
 
     def _commit(self, inference) -> int:
@@ -167,6 +172,23 @@ class Session:
                 current.model_copy(update={"status": "removed_by_doctor"})
             )
         state = redflag_step.run(state, self._deps, state.profile)
+        self._commit(state)
+        return self.snapshot()
+
+    async def apply_formula_selection(self, selected: SelectedFormula):
+        """医生选方：写入完整方信息并留痕，返回新快照。
+
+        选方只在 FORMULATED 开放；病历生成后的锁定由 API 层检查（``emr`` 不在
+        ``inference`` 里）。写入走与证据相同的 :meth:`_commit` 路径，version +1。
+        """
+        self._require_writable((Stage.FORMULATED,), "不可选方")
+        state = self.values()["inference"]
+        state = state.model_copy(update={
+            "selected_formula": selected,
+            "audit": state.audit + [AuditEvent(
+                step="formula", reason="selected", detail=selected.name
+            )],
+        })
         self._commit(state)
         return self.snapshot()
 

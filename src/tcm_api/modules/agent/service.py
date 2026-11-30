@@ -11,12 +11,13 @@ import re
 
 from tcm_agent.session import Session, SessionWriteRejected
 from tcm_inference.domain.evidence import Evidence
+from tcm_inference.domain.state import SelectedFormula, Stage
 
 from ...container import Container
 from ...deps import Doctor
 from ...errors import ApiError
 from .runs import Run
-from .schemas import EmrPatch, EvidencePatch, ModalityRequest
+from .schemas import EmrPatch, EvidencePatch, FormulaSelectionPatch, ModalityRequest
 
 SESSION_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
@@ -179,6 +180,54 @@ class AgentService:
             await session.apply_evidence(
                 add=evidences, remove=[item.atom_id for item in body.remove]
             )
+        except SessionWriteRejected as exc:
+            raise self._translate(exc) from exc
+        self._container.db.touch_session(session_id)
+        return self.snapshot(session_id, doctor)
+
+    # ---- 医生选方 ----
+
+    async def select_formula(
+        self, session_id: str, body: FormulaSelectionPatch, doctor: Doctor
+    ) -> dict:
+        """从已出方候选里解析完整方信息，写入 selected_formula。
+
+        校验顺序：归属 → 忙 → 阶段 → 病历锁定 → 候选。blocked 不在候选集合里，
+        因此永远选不中；典籍方带「原文剂量未校订」免责声明。
+        """
+        session = self.session(session_id, doctor)
+        if self._container.hub.active(session_id) is not None:
+            raise ApiError(409, "session_busy", "本会话还有一轮未结束")
+
+        values = session.values()
+        inference = values["inference"]
+        if inference.stage != Stage.FORMULATED:
+            raise ApiError(409, "stage_not_ready", "需先完成出方，再在方剂面板选方")
+        if values.get("emr") is not None:
+            raise ApiError(409, "emr_locked", "病历已生成，选方已锁定")
+
+        candidates: dict[str, SelectedFormula] = {}
+        result = inference.formulas
+        primary = result.primary if result is not None else ()
+        backup = result.backup if result is not None else ()
+        for origin, items in (("primary", primary), ("backup", backup)):
+            for item in items:
+                candidates[item.name] = SelectedFormula(
+                    name=item.name, source="guideline", origin=origin,
+                    composition=tuple(item.composition), dosage=item.dosage,
+                )
+        for hit in inference.ancient_selected:
+            candidates[hit.name] = SelectedFormula(
+                name=hit.name, source="ancient", origin="ancient",
+                composition=tuple(hit.composition), usage=hit.usage,
+                disclaimer="原文剂量未校订，不可直接照用。",
+            )
+
+        selected = candidates.get(body.name.strip())
+        if selected is None:
+            raise ApiError(422, "unknown_formula", f"候选中没有这个方名：{body.name}")
+        try:
+            await session.apply_formula_selection(selected)
         except SessionWriteRejected as exc:
             raise self._translate(exc) from exc
         self._container.db.touch_session(session_id)

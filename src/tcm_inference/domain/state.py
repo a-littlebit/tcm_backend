@@ -108,8 +108,9 @@ class InferenceState(BaseModel):
         表述任一出现警示词都应命中。
         """
         parts = [self.text]
-        for ev in self.active_evidence().values():
-            if ev.raw:
+        # 否认项的原话也是患者说出来的，红旗覆盖面宁宽勿窄；撤回项（录错）不算。
+        for ev in self.evidence.values():
+            if ev.status in ("active", "denied_by_agent") and ev.raw:
                 parts.append(ev.raw)
         parts.extend(self.mention_texts())
         return "\n".join(p for p in parts if p and p.strip())

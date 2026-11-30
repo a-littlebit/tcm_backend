@@ -50,3 +50,15 @@ def test_denied_is_overridden_by_add_symptoms(fake_deps):
     }))
     ev = add.update["inference"].evidence["L1-S001"]
     assert ev.status == "active"
+
+
+def test_denied_raw_is_still_scanned_by_red_flags():
+    """否认项的原话是患者说出来的，红旗覆盖面宁宽勿窄（设计 §6）。"""
+    from tcm_inference.domain.evidence import Evidence
+    from tcm_inference.domain.state import InferenceState
+
+    state = InferenceState(session_id="t", text="胃脘痞满")
+    state = state.with_evidence(Evidence(
+        atom_id="L1-S001", source="agent", status="denied_by_agent",
+        confidence=1.0, raw="最近发烧了", reason="患者否认胃胀"))
+    assert "最近发烧了" in state.red_flag_text()

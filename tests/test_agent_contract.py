@@ -20,7 +20,7 @@ from tcm_inference.domain.evidence import Evidence
 VIEW_KEYS = {
     "session_id", "stage", "version", "active_run", "frozen",
     "messages", "evidence", "other_mentions",
-    "diagnosis", "followup", "formulas", "ancient", "emr",
+    "diagnosis", "followup", "formulas", "ancient", "selected_formula", "emr",
 }
 
 

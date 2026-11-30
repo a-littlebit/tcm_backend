@@ -46,7 +46,7 @@ async def test_snapshot_has_all_contract_fields(app) -> None:
     expected = {
         "session_id", "stage", "version", "busy", "run", "frozen", "active_run",
         "messages", "evidence", "other_mentions", "diagnosis", "followup",
-        "formulas", "ancient", "patient", "emr",
+        "formulas", "ancient", "selected_formula", "patient", "emr",
     }
     assert set(body) == expected
 

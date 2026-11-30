@@ -16,7 +16,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from pydantic import BaseModel, Field
 
 from tcm_inference.domain.result import DiagnosisSnapshot
-from tcm_inference.domain.state import Stage
+from tcm_inference.domain.state import SelectedFormula, Stage
 from tcm_inference.steps.base import FollowupRequest, Result
 from tcm_inference.steps.formulas import sufficiency
 
@@ -100,6 +100,7 @@ class SessionView(BaseModel):
     followup: FollowupView = Field(default_factory=FollowupView)
     formulas: FormulaView = Field(default_factory=FormulaView)
     ancient: list[AncientView] = []
+    selected_formula: SelectedFormula | None = None
     emr: EmrDocument | None = None
 
 
@@ -279,5 +280,6 @@ def from_state(state: AgentState, deps: Any) -> SessionView:
         followup=_followup(state),
         formulas=_formulas(state),
         ancient=_ancient(state),
+        selected_formula=inference.selected_formula,
         emr=state.get("emr"),
     )

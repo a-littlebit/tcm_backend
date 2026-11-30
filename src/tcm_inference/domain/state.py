@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import uuid
 from enum import StrEnum
+from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from ..retrieval.ancient import AncientEvidence, AncientHit
 from .evidence import Evidence, Mention
@@ -51,6 +52,24 @@ class RedFlagHit(BaseModel):
         )
 
 
+class SelectedFormula(BaseModel):
+    """医生在方剂面板选中的方：出病历的唯一处方来源。
+
+    ``source`` 区分指南方与典籍方；``origin`` 标明候选来源；典籍方的
+    ``disclaimer`` 必带「原文剂量未校订」提示。
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    name: str
+    source: Literal["guideline", "ancient"]
+    origin: str = ""                  # primary / backup / ancient
+    composition: tuple[str, ...] = ()
+    dosage: str = ""
+    usage: str = ""
+    disclaimer: str = ""
+
+
 class InferenceState(BaseModel):
     """一次会话的全部状态。
 
@@ -77,6 +96,8 @@ class InferenceState(BaseModel):
     ancient_seen: dict[str, AncientHit] = {}
     # Agent 选中的方（≤5），与检索解耦：再检索不会冲掉它
     ancient_selected: tuple[AncientHit, ...] = ()
+    # 医生在方剂面板选中的方；病历生成后不可再改
+    selected_formula: SelectedFormula | None = None
     # 对不上知识库原子的患者原话，只参与红旗扫描与留档
     other_mentions: tuple[Mention, ...] = ()
     red_flags: list[RedFlagHit] = []

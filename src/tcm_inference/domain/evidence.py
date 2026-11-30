@@ -9,7 +9,9 @@ Source = Literal["text", "click", "tongue_model", "pulse_device", "doctor", "age
 ``click``）区分开：只有 ``agent`` 来源的症状允许被 Agent 自己删除。
 """
 
-EvidenceStatus = Literal["active", "removed_by_agent", "removed_by_doctor"]
+EvidenceStatus = Literal[
+    "active", "denied_by_agent", "removed_by_agent", "removed_by_doctor"
+]
 """证据状态。删除不销账：保留原值与来源，面板灰显，审计可回溯。"""
 
 
@@ -31,6 +33,7 @@ class Evidence(BaseModel):
     # 指向 app.db 里 raw_payload 表的主键；只有多模态识别会带
     raw_payload_ref: str | None = None
     status: EvidenceStatus = "active"
+    reason: str = Field(default="", description="否认/撤回理由，留痕用")
 
     @property
     def active(self) -> bool:

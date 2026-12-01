@@ -6,6 +6,7 @@ from pathlib import Path
 
 from tcm_api import migrations
 from tcm_api.db import AppDB
+from tcm_api.migrations import LATEST
 
 
 def _db(tmp_path: Path) -> AppDB:
@@ -16,7 +17,7 @@ def _db(tmp_path: Path) -> AppDB:
 
 def test_reaches_v4(tmp_path) -> None:
     db = _db(tmp_path)
-    assert db.schema_version() == 4
+    assert db.schema_version() == LATEST
     tables = {
         row[0] for row in db._conn.execute(
             "SELECT name FROM sqlite_master WHERE type = 'table'"
@@ -57,13 +58,13 @@ def test_v3_data_survives_upgrade_to_v4(tmp_path) -> None:
         "VALUES('p1', 'u1', '张三', '2026-11-25', '2026-11-25')"
     )
     db._conn.commit()
-    assert db.migrate() == 4
+    assert db.migrate() == LATEST
     assert db.get_patient("p1")["name"] == "张三"
     db.close()
 
 
 def test_migrate_is_idempotent(tmp_path) -> None:
     db = _db(tmp_path)
-    assert db.migrate() == 4
-    assert db.schema_version() == 4
+    assert db.migrate() == LATEST
+    assert db.schema_version() == LATEST
     db.close()

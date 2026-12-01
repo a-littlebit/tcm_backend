@@ -59,6 +59,13 @@ curl -s localhost:8000/healthz
 
 首次使用需设置 `TCM_API_JWT_SECRET`，然后注册医生账号并登录拿 token；登录后所有接口都要带 `Authorization: Bearer <token>`，会话必须先 `POST /sessions` 创建，访问别人的会话返回 404。Windows 本地可用 `./start.ps1`（双击 `start.cmd` 等价），参数见 `docs/api.md`。
 
+大模型有两种配法：
+
+- **服务端默认**：`TCM_LLM_MODEL` + `TCM_LLM_BASE_URL` + `TCM_LLM_API_KEY_ENV` 指向的环境变量（默认 `DASHSCOPE_API_KEY`）；
+- **用户自定义**：登录后点左侧栏「模型」，填 Base URL / 模型 ID / API Key，只影响自己，下一轮生效。
+
+两端都没配时，`POST /messages` 会在开流前返回 `503 llm_unavailable`，前端会直接弹出设置框。
+
 ## 与 tongue 的关系
 
 两个项目**不直接交互**：没有 HTTP 调用，也不共享运行期进程。

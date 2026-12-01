@@ -83,6 +83,7 @@ def test_start_run_rejects_frozen_session(fake_deps):
         store=store,
         hub=SimpleNamespace(active=lambda sid: None),
         llm=object(),
+        llm_config=SimpleNamespace(available=lambda uid: True),
         settings=SimpleNamespace(max_text_chars=4000),
     )
     service = AgentService(container)

@@ -15,6 +15,7 @@ from tcm_inference.steps.base import Deps
 
 from .config import ApiSettings
 from .db import AppDB
+from .llm_config import LLMConfigService
 from .modules.agent.runs import RunHub
 
 _AUTO = object()
@@ -29,6 +30,7 @@ class Container:
     hub: RunHub
     llm: Any = None
     graph_explorer: Any = None
+    llm_config: Any = None
 
     @classmethod
     def build(cls, settings: ApiSettings | None = None, *, llm=_AUTO) -> "Container":
@@ -62,6 +64,8 @@ class Container:
             ancient=ancient,
             llm=llm,
             settings=settings,
+            env_model=core.llm_model,
+            env_base_url=core.llm_base_url,
         )
 
     @classmethod
@@ -75,6 +79,8 @@ class Container:
         settings: ApiSettings | None = None,
         data_dir: str | Path | None = None,
         jwt_secret: str = "test-secret-at-least-32-characters-long",
+        env_model: str = "",
+        env_base_url: str = "",
     ) -> "Container":
         """测试装配：仓储与 LLM 都由调用方给，不碰 Neo4j / 模型。
 
@@ -94,7 +100,12 @@ class Container:
         deps = Deps(repo=repo, embedder=embedder, llm=llm, ancient=ancient)
         db = AppDB(settings.app_db)
         db.migrate()
-        store = SessionStore(deps, llm, db_path=settings.session_db)
+        llm_config = LLMConfigService(
+            db, llm, env_model=env_model, env_base_url=env_base_url
+        )
+        store = SessionStore(
+            deps, llm, db_path=settings.session_db, llm_for=llm_config.model_for
+        )
         hub = RunHub(
             ttl_seconds=settings.run_ttl_seconds,
             max_events=settings.max_buffer_events,
@@ -102,7 +113,7 @@ class Container:
         raw_driver = getattr(deps.repo, "driver", None)
         explorer = SubgraphExplorer(raw_driver) if raw_driver is not None else None
         return cls(settings=settings, deps=deps, store=store, db=db, hub=hub,
-                   llm=llm, graph_explorer=explorer)
+                   llm=llm, graph_explorer=explorer, llm_config=llm_config)
 
     def close(self) -> None:
         self.hub.close()

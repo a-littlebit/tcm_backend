@@ -50,7 +50,9 @@ curl -s localhost:8000/healthz
 # {"status":"ok","version":"0.1.0","bundle_version":"2026.11.23.1","llm":true}
 ```
 
-`llm=false` 时 `/messages` 返回 `503 llm_unavailable`，其余接口照常可用。
+`llm=false` 表示**服务端环境变量**里没有默认模型；此时用户仍可在
+`PUT /me/llm-config` 填自己的端点后正常对话，只有两端都没配才会让 `/messages`
+返回 `503 llm_unavailable`。其余接口照常可用。
 
 ## 登录
 
@@ -88,6 +90,38 @@ curl -X POST localhost:8000/api/v1/me/password \
 
 只允许改显示名（用户名改了会与已有日志断链）。**改密码不影响已签发 token**：没有黑名单，
 最长 12 小时后自然失效。
+
+### 自定义大模型
+
+每个用户可以填自己的 OpenAI 兼容端点，未填时回退到服务端环境变量里的默认模型。
+
+```bash
+# 看当前生效配置（api_key 只回掩码）
+curl -H "Authorization: Bearer $TOKEN" localhost:8000/api/v1/me/llm-config
+
+# 保存：base_url / model 必填；api_key 留空表示沿用已保存的 Key
+curl -X PUT localhost:8000/api/v1/me/llm-config \
+  -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d '{"base_url":"https://dashscope.aliyuncs.com/compatible-mode/v1",
+       "model":"qwen-plus","api_key":"sk-xxx"}'
+
+# 清空自定义配置，回退到服务端默认
+curl -X DELETE localhost:8000/api/v1/me/llm-config -H "Authorization: Bearer $TOKEN"
+```
+
+返回体：
+
+```json
+{"configured": true, "source": "custom", "base_url": "https://.../v1",
+ "model": "qwen-plus", "api_key_set": true, "api_key_hint": "sk-…xxxx",
+ "updated_at": "2026-12-01T05:20:00+00:00"}
+```
+
+- `source` 三态：`custom`（用户配置）/ `env`（服务端环境变量）/ `none`（都没有）。
+- **明文 Key 永不出接口**，只给 `api_key_hint`。库文件在用户本机，跨机不传输。
+- 保存后**下一轮对话生效**：会话进行中换模型不会打断当前轮。
+- 两端都没配时，`POST /messages` 在开流前返回 `503 llm_unavailable`，消息内容会提示去左侧
+  「模型」按钮配置。
 
 ## 会话
 

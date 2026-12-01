@@ -130,6 +130,45 @@ class AppDB:
                 (password_hash, user_id),
             )
 
+    # ---- 用户自定义大模型 ----
+
+    _LLM_COLUMNS = "owner_id, base_url, model, api_key, updated_at"
+
+    def get_llm_config(self, owner_id: str) -> dict | None:
+        with self._lock:
+            row = self._conn.execute(
+                f"SELECT {self._LLM_COLUMNS} FROM user_llm_config WHERE owner_id = ?",
+                (owner_id,),
+            ).fetchone()
+        return _row_to_dict(row, self._LLM_COLUMNS)
+
+    def save_llm_config(
+        self, owner_id: str, base_url: str, model: str, api_key: str
+    ) -> dict:
+        updated_at = _now()
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO user_llm_config(owner_id, base_url, model, api_key, updated_at) "
+                "VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT(owner_id) DO UPDATE SET "
+                "base_url = excluded.base_url, model = excluded.model, "
+                "api_key = excluded.api_key, updated_at = excluded.updated_at",
+                (owner_id, base_url, model, api_key, updated_at),
+            )
+        return {
+            "owner_id": owner_id,
+            "base_url": base_url,
+            "model": model,
+            "api_key": api_key,
+            "updated_at": updated_at,
+        }
+
+    def delete_llm_config(self, owner_id: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "DELETE FROM user_llm_config WHERE owner_id = ?", (owner_id,)
+            )
+
     # ---- session ----
 
     _SESSION_COLUMNS = "id, owner_id, title, patient_id, created_at, updated_at"

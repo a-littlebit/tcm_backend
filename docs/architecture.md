@@ -210,9 +210,29 @@ bundle/ ──► etl.import_graph ──► Neo4j（结构 + TCM_Meta: bundle_v
 
 | 用 | 用途 |
 |---|---|
-| `langchain-openai` `ChatOpenAI` | 指向 DashScope 兼容端点，换厂商只改配置 |
+| `langchain-openai` `ChatOpenAI` | 指向 OpenAI 兼容端点，换厂商只改配置 |
 | `with_structured_output` | 原子选择、fusion verdict 的结构化输出；带名称白名单与一次重试 |
 | `ChatPromptTemplate` | prompt 与代码分离 |
+
+### 模型按用户解析
+
+进程启动时只构造「默认模型」（来自环境变量），真正的模型对象在**每一轮的 `agent` 节点**
+里按用户解析：
+
+```
+config.configurable.user_id → LLMConfigService.model_for(user_id)
+  ├─ 有自定义配置 → ChatOpenAI(base_url, model, api_key)（按配置元组缓存）
+  └─ 没有         → 进程默认模型
+```
+
+这样做而不是启动时给每个用户建一份，有三个原因：
+
+- **图只有一份**：checkpointer、会话存储、工具注册表都按进程单例，模型是唯一需要按人变化的东西；
+- **身份不进状态**：`user_id` 只在执行期 config 里，checkpoint 里不落身份，换 key 不影响历史快照；
+- **换配置即时生效**：保存/清空都清缓存，下一轮就用新端点，不需要重启进程。
+
+两端都没配时，`start_run` 在开流前就返回 `503 llm_unavailable`，避免用户看到空回合；
+若配置在会话进行中被清空，轮内异常会翻译成 `llm_unavailable` 事件而不是 `internal_error`。
 
 **不用**：
 

@@ -92,12 +92,49 @@ def call_model(model: Any, messages: list, writer) -> AIMessage:
     return reply
 
 
-def build_graph(deps, llm, registry: dict[str, ToolSpec] | None = None, checkpointer=None):
-    """``llm`` 需支持 ``bind_tools(list[openai_tool])`` 与 ``invoke(messages)``。"""
+def _run_user_id() -> str:
+    """当前执行上下文里的用户 id；非图内调用（单测直调节点）返回空串。
+
+    用运行时 config 而不是节点形参：本模块开了 ``from __future__ import annotations``，
+    LangGraph 的签名反射拿到的是字符串注解，会把 ``config`` 形参当成类型不符而跳过。
+    """
+    try:
+        from langgraph.config import get_config
+
+        configurable = (get_config() or {}).get("configurable") or {}
+        return str(configurable.get("user_id") or "")
+    except Exception:  # pragma: no cover - 不在图执行上下文
+        return ""
+
+
+def build_graph(
+    deps,
+    llm,
+    registry: dict[str, ToolSpec] | None = None,
+    checkpointer=None,
+    *,
+    llm_for=None,
+):
+    """``llm`` 需支持 ``bind_tools(list[openai_tool])`` 与 ``invoke(messages)``。
+
+    ``llm_for`` 用于「每个用户用自己的大模型配置」：给了它就不再固定用 ``llm``，
+    而是每轮按 ``config.configurable.user_id`` 解析。解析失败（没配 key）抛
+    :class:`~tcm_inference.llm.chat.LLMUnavailable`，由会话层翻译成 error 事件。
+    """
     if registry is None:
         from .tools import build_registry
 
         registry = build_registry(deps)
+
+    def resolve_model():
+        if llm_for is None:
+            return llm
+        model = llm_for(_run_user_id() or None)
+        if model is None:
+            from tcm_inference.llm.chat import LLMUnavailable
+
+            raise LLMUnavailable("未配置大模型 API")
+        return model
 
     def context_node(state: AgentState) -> dict:
         turn = int(state.get("turn") or 0) + 1
@@ -119,7 +156,8 @@ def build_graph(deps, llm, registry: dict[str, ToolSpec] | None = None, checkpoi
             for name in tools_for(stage)
             if name in registry
         ]
-        model = llm.bind_tools(specs) if specs else llm
+        base = resolve_model()
+        model = base.bind_tools(specs) if specs else base
 
         # 上下文放消息列表末尾：SYSTEM_PROMPT 与历史消息构成稳定前缀，每次调用
         # 只新增「工具结果 + 新快照」，provider 的 prefix cache 才能命中。

@@ -111,8 +111,19 @@ CREATE INDEX IF NOT EXISTS idx_pulse_session
     ON pulse_record(session_id);
 """
 
+SCHEMA_V5 = """
+CREATE TABLE IF NOT EXISTS user_llm_config (
+    owner_id   TEXT PRIMARY KEY,
+    base_url   TEXT NOT NULL,
+    model      TEXT NOT NULL,
+    api_key    TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+"""
+
 MIGRATIONS: list[tuple[int, str]] = [
     (1, SCHEMA_V1), (2, SCHEMA_V2), (3, SCHEMA_V3), (4, SCHEMA_V4),
+    (5, SCHEMA_V5),
 ]
 LATEST = MIGRATIONS[-1][0]
 

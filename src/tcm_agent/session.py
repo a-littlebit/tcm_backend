@@ -230,8 +230,14 @@ class Session:
 
     # ---- 写 ----
 
-    async def respond(self, text: str, *, profile=None) -> AsyncIterator[events.Event]:
-        """跑一轮对话，边跑边发事件。结束后前端拉一次快照即可对齐。"""
+    async def respond(
+        self, text: str, *, profile=None, user_id: str = ""
+    ) -> AsyncIterator[events.Event]:
+        """跑一轮对话，边跑边发事件。结束后前端拉一次快照即可对齐。
+
+        ``user_id`` 只进本轮 config、不进状态：checkpointer 里不落身份信息，
+        模型解析按它选「这个用户自己的 key」。
+        """
         content = (text or "").strip()
         if not content:
             yield events.error("empty_text", "请输入内容后再发送")
@@ -252,7 +258,8 @@ class Session:
         try:
             queue: asyncio.Queue = asyncio.Queue()
             loop = asyncio.get_running_loop()
-            payload = self._payload(content, profile=profile)
+            config = self._run_config(user_id)
+            payload = self._payload(content, profile=profile, config=config)
 
             def emit(item: Any) -> None:
                 loop.call_soon_threadsafe(queue.put_nowait, item)
@@ -260,7 +267,7 @@ class Session:
             def worker() -> None:
                 try:
                     for mode, chunk in self._graph().stream(
-                        payload, self.config, stream_mode=["custom", "updates"]
+                        payload, config, stream_mode=["custom", "updates"]
                     ):
                         emit((mode, chunk))
                 except BaseException as exc:  # 图内异常：保留已写状态
@@ -295,14 +302,28 @@ class Session:
         finally:
             self._store._flags[self.session_id] = False
 
-    def _payload(self, content: str, profile=None) -> dict:
+    def _run_config(self, user_id: str = "") -> dict:
+        """本轮调用配置：在会话 config 上叠加身份，不改 ``self.config``。
+
+        ``self.config`` 还被快照读取用；身份只在执行期有效，避免状态里出现身份。
+        """
+        config = self.config
+        if not user_id:
+            return config
+        return {
+            **config,
+            "configurable": {**config["configurable"], "user_id": user_id},
+        }
+
+    def _payload(self, content: str, profile=None, config: dict | None = None) -> dict:
         """首轮带上完整初始状态；之后只追加消息，让 checkpointer 续上。
 
         顺序很重要：初始状态里也有 ``messages``（空表），必须先铺初始状态、
         最后再放本轮消息，否则用户这句话会被空表覆盖掉。
         """
+        run_config = config or self.config
         base: dict = {}
-        if not (self._graph().get_state(self.config).values or {}):
+        if not (self._graph().get_state(run_config).values or {}):
             base = dict(initial_state(self.session_id, self._store.knowledge_version))
         body = {**base, "messages": [HumanMessage(content=content)]}
         if profile is not None:
@@ -332,11 +353,16 @@ def _custom_event(chunk: object) -> events.Event:
 
 
 def _exception_event(exc: BaseException) -> events.Event:
+    from tcm_inference.llm.chat import LLMUnavailable
+
     if isinstance(exc, GraphRecursionError):
         return events.error(
             "max_steps",
             f"单轮工具调用超过 {MAX_TOOL_ROUNDS} 次，本轮已结束，请人工确认",
         )
+    if isinstance(exc, LLMUnavailable):
+        # 流已经开始，无法再用 HTTP 状态码；前端按这个 code 弹配置弹窗。
+        return events.error("llm_unavailable", str(exc))
     return events.error("internal_error", f"{type(exc).__name__}: {exc}")
 
 
@@ -366,6 +392,7 @@ class SessionStore:
         *,
         db_path: str | Path | None = None,
         registry: dict | None = None,
+        llm_for=None,
     ) -> None:
         self._deps = deps
         self._llm = llm
@@ -373,7 +400,9 @@ class SessionStore:
         self._flags: dict[str, bool] = {}
         self._conn = self._connect(db_path)
         self._graph = build_graph(
-            deps, llm, registry=registry, checkpointer=SqliteSaver(self._conn, serde=make_serde())
+            deps, llm, registry=registry,
+            checkpointer=SqliteSaver(self._conn, serde=make_serde()),
+            llm_for=llm_for,
         )
 
     @staticmethod

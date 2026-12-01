@@ -274,32 +274,6 @@ class AgentService:
         )
         return payload
 
-    # ---- 病历 ----
-
-    async def patch_emr(
-        self, session_id: str, body: EmrPatch, doctor: Doctor
-    ) -> dict:
-        session = self.session(session_id, doctor)
-        current = session.values().get("emr")
-        if current is None:
-            raise ApiError(409, "emr_not_generated", "本次会话还没有病历")
-        patch = body.model_dump(exclude_none=True)
-        try:
-            view = await session.apply_emr(current.model_copy(update=patch))
-        except SessionWriteRejected as exc:
-            raise self._translate(exc) from exc
-        self._container.db.touch_session(session_id)
-        payload = view.model_dump()
-        run = self._container.hub.active(session_id)
-        payload["busy"] = run is not None
-        payload["run"] = (
-            {"run_id": run.run_id, "turn": run.turn} if run is not None else None
-        )
-        payload["patient"] = self._patient_view(
-            self._container.db.get_session(session_id)["patient_id"]
-        )
-        return payload
-
     # ---- 舌象 / 脉象 ----
 
     def _modality_evidence(

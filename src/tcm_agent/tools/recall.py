@@ -3,14 +3,17 @@
 **分词由模型负责，工具只按分隔符切开**：``query`` 里用空格分隔多个关键词
 （像搜索引擎那样），工具不切句子、不判否定、不做任何自然语言理解。
 
-召回池用后端验证过的短清单（分句语义 + 整句语义 + 字面 + 修饰常驻的并集），
-这里只负责**排序提示**，不负责裁剪召回范围：
+召回方式：每个关键词各算一路语义、一路字面，**只对名次做倒数求和**（RRF），
+再按名称档分层、层内按票数排。
 
-- 短清单返回的是知识库顺序，不能按位置截断（截断等于随机丢原子），
-  所以先给池子里每个名称算一个可解释的综合匹配分
-  （名称命中 / 语义相似度 / BM25 字面分），再取前 ``top_k``；
-- 多个关键词各自召回后取并集，同一原子的语义分与字面分取各词的最大值；
-- 返回的候选是提示，不是白名单：Agent 可以引用前几轮已出现过的合法原子。
+为什么用 RRF 而不是加权求和：语义是余弦 0–1、BM25 是经验压缩后的量，
+两者量纲不同，``0.2*语义 + 0.15*BM25`` 的系数没有物理意义；多关键词之间
+也各自分数不可比（某个词字面顺就能到 0.2+，靠语义命中的近义词只有 0.1）。
+倒数排名只看名次，任何单调变换都不影响结果，两类尺度问题一起消失。
+
+名称档（``_name_tier``）**不参与融合分**，只做排序的第一关键字：精确命中先露头，
+层内再按 RRF 票数排。这样既保住「同名优先」，又不会让一个触发精度有限的信号
+污染融合分。
 """
 
 from __future__ import annotations
@@ -19,15 +22,20 @@ import re
 
 from pydantic import BaseModel, Field
 
-from tcm_inference.text.shortlist import (
-    build as build_shortlist,
-    lex_scores,
-    semantic_scores,
-)
+from tcm_inference.text.shortlist import lex_scores, semantic_scores
 
 from ..prompts import TOOL_DESCRIPTIONS
 from ..state import AgentState
 from .base import ToolError, ToolOutcome, ToolSpec, require_not_frozen, success
+
+
+# RRF 权重：语义 : 字面 = 2 : 1。名次按 1/rank 衰减（k=0）。
+# 七十几条原子的库要用 k=0——文献默认的 k=60 会把名次压平，等于均匀投票
+# （实测 @10 从 0.9200 掉到 0.6682）。
+_W_SEM = 2.0
+_W_LEX = 1.0
+# 候选默认 15：窗口过大会让模型难选。实测 15 的召回已优于原 20。
+DEFAULT_TOP_K = 15
 
 
 class RecallArgs(BaseModel):
@@ -38,7 +46,7 @@ class RecallArgs(BaseModel):
             "不要把整段病史贴进来。"
         )
     )
-    top_k: int = Field(default=20, ge=1, le=50, description="返回候选数上限")
+    top_k: int = Field(default=DEFAULT_TOP_K, ge=1, le=50, description="返回候选数上限")
 
 
 _NON_WORD = re.compile(r"[^\w\u4e00-\u9fff]+", re.UNICODE)
@@ -73,54 +81,48 @@ def _name_tier(query: str, name: str) -> int:
 
 
 def rank_candidates(query: str, repo, embedder, top_k: int) -> list[dict]:
-    """返回按综合匹配度降序的 ``[{atom_id, name, score}]``。
+    """返回按（名称档，RRF 票数）降序的 ``[{atom_id, name, score}]``。
 
-    分数 = 0.4*名称档 + 0.2*语义 + 0.15*BM25，天然分成互不重叠的四档：
-    原样命中 ≥0.8、顺序命中 0.4–0.75、名称未命中 ≤0.35
-    （仅语义 ≤0.2、仅字面 ≤0.15）。
+    ``score`` 是 RRF 票数（不是 0–1 的归一值），只用于排序与调试，不对外暴露。
 
-    ``query`` 可含多个空格分隔的关键词：逐词召回后取并集，同一原子的
-    语义分、字面分、名称档都取各词的最大值。单词查询与旧行为完全一致。
+    排序键为 ``(-名称档, -票数)``：精确命中先露头，同档内按票数。
+    名称档只做分层，不进融合分——它只在精确命中时给信号、差一字即归零，
+    触发精度有限（实测 tier=2 中约 1/3 不是金标准），混进融合分会污染尺度。
     """
+    if not (query or "").strip():
+        return []          # 空查询不返回"全部 0 票"的整张表；handler 另有 empty_query 拦截
     terms = split_terms(query) or [query]
-    atoms = repo.atoms()
-    by_name = {record["name"]: atom_id for atom_id, record in atoms.items()}
+    atoms = [a for a in repo.atoms().values() if a["id"].startswith("L1-S")]
+    names = [a["name"] for a in atoms]
+    if not names:
+        return []
 
-    names: list[str] = []
-    seen: set[str] = set()
-    semantic: dict[str, float] = {}
-    lexical: dict[str, float] = {}
-    compacts: list[str] = []
+    votes = dict.fromkeys(names, 0.0)
+    tiers = dict.fromkeys(names, 0)
 
     for term in terms:
-        for name in build_shortlist(term, repo, embedder):
-            if name not in seen:
-                seen.add(name)
-                names.append(name)
-        for name, value in semantic_scores(term, repo, embedder).items():
-            if value > semantic.get(name, -1.0):
-                semantic[name] = value
-        for name, value in lex_scores(term, repo).items():
-            if value > lexical.get(name, -1.0):
-                lexical[name] = value
-        compacts.append(_compact(term))
+        # 两路各出一个名次，只对名次做倒数求和：尺度无关，单调变换不变
+        for weight, scores in (
+            (_W_SEM, semantic_scores(term, repo, embedder)),
+            (_W_LEX, lex_scores(term, repo)),
+        ):
+            if not scores:
+                continue
+            order = sorted(names, key=lambda n: -scores.get(n, 0.0))
+            for rank, name in enumerate(order, 1):
+                votes[name] += weight / rank
 
-    scored: list[tuple[float, int, str, str]] = []
-    for position, name in enumerate(names):
-        compact_name = _compact(name)
-        tier = max((_name_tier(cq, compact_name) for cq in compacts), default=0)
-        value = min(
-            1.0,
-            0.4 * tier
-            + 0.2 * max(0.0, semantic.get(name, 0.0))
-            + 0.15 * lexical.get(name, 0.0),
-        )
-        scored.append((round(value, 4), position, by_name[name], name))
+        compact = _compact(term)
+        for name in names:
+            tier = _name_tier(compact, _compact(name))
+            if tier > tiers[name]:
+                tiers[name] = tier
 
-    scored.sort(key=lambda row: (-row[0], row[1]))
+    ranked = sorted(names, key=lambda n: (-tiers[n], -votes[n]))
+    by_name = {a["name"]: a["id"] for a in atoms}
     return [
-        {"atom_id": atom_id, "name": name, "score": score}
-        for score, _position, atom_id, name in scored[:top_k]
+        {"atom_id": by_name[name], "name": name, "score": round(votes[name], 4)}
+        for name in ranked[:top_k]
     ]
 
 

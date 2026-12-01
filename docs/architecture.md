@@ -113,9 +113,12 @@ score = 0.40 × p_ratio + 0.35 × s_ratio + 0.25 × t_ratio
 
 文本输入**不在代码里做分词、否定识别或语义理解**，这是产品边界：自然语言判断归 Agent。
 
-- Agent 先调 `recall_atoms`，按空格/逗号等符号切关键词，候选池取四路并集：分句语义 top5、整句语义 top10、段内 2-gram BM25、修饰原子常驻。
-- 排序分数约为 `0.4 × 名称档 + 0.2 × 语义 + 0.15 × BM25`；返回候选给模型确认。
+- Agent 先调 `recall_atoms`，按空格/逗号等符号切关键词。候选取**全部** `L1-S` 原子（约 70 个），不做预筛。
+- 每个关键词各算一路语义（BGE 余弦）与一路字面（字符 2-gram BM25）；两路各出一个名次，按 `2/rank`（语义）、`1/rank`（字面）累加票数，即 RRF（`k=0`）。只对名次求和，回避了「余弦 0–1 vs BM25 归一值」以及「多关键词分数不可比」两类尺度问题。
+- 排序键 `(-名称档, -票数)`：名称档（精确/顺序命中）只做第一关键字，不进融合分；同档内按票数。默认取前 15 条。
 - 否定由 Agent 调 `exclude_symptom` 写入 `status=denied_by_agent` 的证据；`symptom_hits` 只取 `active` 证据，所以否定项不会被算进主症/次症。
+
+为什么不预筛：预筛路（分句语义 top5 + 整句 top10）是为长句设计的，而工具收到的已是切好的短关键词——实测 815 个关键词全部只切出 1 段，两路对同一段文本取并集等于白算一次 embedding。取舍与实测见 `decisions.md` §4。
 
 方剂召回分两层：
 
@@ -238,7 +241,7 @@ config.configurable.user_id → LLMConfigService.model_for(user_id)
 
 - `GraphCypherQAChain`：LLM 生成 Cypher 不可控，知识查询全部是固定语句；
 - LCEL 编排：确定性步骤由 `service.py` 顺序推进，失败语义要可审计；
-- 通用 retriever：短清单是字符 2-gram + BM25 + 两路语义的定制实现。
+- 通用 retriever：检索打分是字符 2-gram + BM25 + BGE 余弦的定制实现，排序用 RRF 而非权重融合。
 
 嵌入不依赖 LangChain：`OnnxEmbeddings` 直接用 `onnxruntime` + `tokenizers`，古籍语义路用 `numpy` 点积（向量已 L2 归一）。LLM 是唯一允许降级的能力：不可用时原子退词法、fusion 退纯映射；图与向量不降级。
 

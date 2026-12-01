@@ -1,40 +1,24 @@
-"""短清单召回：把问诊原子裁到约 28 个，供 LLM 精排。
+"""原子侧的检索打分：语义相似度与字面 BM25。
 
-为什么需要它
-------------
-全量原子名称表占 prompt 很大一块，裁剪能省一半以上，但**裁剪会变成下游的
-召回上限** —— 清单里没有的原子，LLM 再强也标不出来。所以这里的唯一 KPI 是
-recall，不是精度。
+这里只提供**给原子打分**的能力，不负责挑候选、不切分句子：
 
-三路并集 + 一类常驻
-------------------
-- **分句语义**按子句各取 top5：`心里一烦` 与 `胃那块就堵` 关心的是不同原子。
-- **整句语义**取 top10：长句里多主题时，句向量容易被最长分句带偏，故分句为主。
-- **整句字面**用段内字符 2-gram + BM25：与语义失败的地方不同，并集后显著提升。
-- **修饰原子常驻**：情志/遇冷/餐后/泻后痛减/喜温喜按这类因果修饰最容易触发、
-  又最容易被语义召回漏掉，数量少、代价低，全部常驻。
-- 三路取并集而不是加权融合：失败集合几乎不重叠，并集更稳且无需调权重。
+- :func:`semantic_scores` —— 查询与每个原子的余弦（BGE 句向量，CLS + L2 归一）
+- :func:`lex_scores` —— 段内字符 2-gram 的 BM25，归一到 ``bm25/(bm25+5)``
 
-依赖
-----
-语义通路只依赖注入的 :class:`Embedder`。未注入时**只走字面 + 修饰常驻**，
-不抛错、不加载模型 —— 调用方可先跑轻量通路，Task 12 再接 ONNX 实现。
+排序与融合在 :mod:`tcm_agent.tools.recall` 里做（RRF：只对名次做倒数求和）。
+之所以不在这里预筛候选：召回工具收到的已经是 Agent 切好的短关键词，
+再按「分句语义 top5 + 整句 top10」预筛既与工具约定冲突（实测关键词全是一段），
+又会和调用方的打分重复算一遍 embedding。
+
+字面通路用字符 2-gram 而不是分词：中文短句里分词错误会直接毁掉召回，
+字粒度更稳；BM25 相对 Dice 的增益来自 IDF 与长度归一，且不需要额外依赖。
 """
 
 from __future__ import annotations
 
 import math
 from collections import Counter
-
-from ..graph.repository import KnowledgeRepository
-from ..retrieval.embeddings import Embedder
-
-# 分句语义：每个分句取几个
-K_CLAUSE = 5
-# 整句语义：取几个
-K_SENT = 10
-# 字面通路：取几个。BM25 换成段内 2-gram 后 R@8 已高于原 2-gram+Dice 的 R@10。
-K_LEX = 8
+from typing import Any
 
 # 切分符：标点与空白。2-gram 只在段内取，跨段不产生词对——
 # 「胃 脘」里的「胃脘」是用户可能输入的，但「脘 痞」这种由拼接产生的词对
@@ -42,17 +26,9 @@ K_LEX = 8
 _SEPS = frozenset("，,。；;、！？!?\n\t 　（）()【】[]“”\"'：:")
 
 
-def _atoms(repo: KnowledgeRepository) -> list[dict]:
+def _atoms(repo: Any) -> list[dict]:
     """只取 ``L1-S*`` 问诊原子，保持仓储的插入顺序（即 KB 顺序）。"""
     return [a for a in repo.atoms().values() if a["id"].startswith("L1-S")]
-
-
-def _modifier_names(repo: KnowledgeRepository) -> list[str]:
-    """修饰类原子：直接读原子记录上的 ``modifier`` 标记（图上是节点属性）。
-
-    ``_atoms`` 已只取 ``L1-S*``，所以这里不会把非短清单原子带进结果。
-    """
-    return [a["name"] for a in _atoms(repo) if a.get("modifier")]
 
 
 def _sem_descriptor(atom: dict) -> str:
@@ -92,27 +68,8 @@ def _segments(text: str) -> list[str]:
     return out
 
 
-def _bigrams(text: str | list[str]) -> set[str]:
-    """段内字符 2-gram 的并集；单字段不产生 gram。
-
-    接受 str 或分段列表。分段之间不做拼接：``["舌淡", "舌质淡白"]``
-    只产出「舌淡/舌质/质淡/淡白」，不会拼出跨段的「淡舌」。
-    """
-    parts = [text] if isinstance(text, str) else list(text)
-    out: set[str] = set()
-    for p in parts:
-        for seg in _segments(p):
-            if len(seg) >= 2:
-                out |= {seg[i : i + 2] for i in range(len(seg) - 1)}
-    return out
-
-
 def _char_terms(parts: list[str]) -> list[str]:
-    """段内 2-gram 的**词项序列**（保留重复，供 BM25 统计词频）。
-
-    与 ``_bigrams`` 的区别是后者返回 set：Dice 只关心「有没有」，
-    BM25 还需要「出现几次」与文档长度归一。
-    """
+    """段内 2-gram 的**词项序列**（保留重复，供 BM25 统计词频）。"""
     out: list[str] = []
     for p in parts:
         for seg in _segments(p):
@@ -154,7 +111,7 @@ class _BM25:
 _LEX_INDEX: dict[tuple[str, ...], tuple[list[dict], _BM25]] = {}
 
 
-def _lex_index(repo: KnowledgeRepository) -> tuple[list[dict], _BM25]:
+def _lex_index(repo: Any) -> tuple[list[dict], _BM25]:
     atoms = _atoms(repo)
     key = tuple(a["id"] for a in atoms)
     hit = _LEX_INDEX.get(key)
@@ -162,42 +119,6 @@ def _lex_index(repo: KnowledgeRepository) -> tuple[list[dict], _BM25]:
         hit = (atoms, _BM25([_char_terms(_lex_parts(a)) for a in atoms]))
         _LEX_INDEX[key] = hit
     return hit
-
-
-def lex_rank(
-    text: str, repo: KnowledgeRepository, k: int = K_LEX
-) -> list[str]:
-    """字面通路：段内字符 2-gram + BM25，返回前 k 个原子名。
-
-    查询无 2-gram（全是单字）时返回空——让语义通路兜底，
-    而不是在「所有分数都是 0」时随便取前 k 个。
-    """
-    q = _char_terms([text])
-    if not q:
-        return []
-    atoms, bm = _lex_index(repo)
-    scored = sorted(
-        ((bm.score(i, q), atoms[i]["name"]) for i in range(len(atoms))),
-        reverse=True,
-    )
-    return [n for _, n in scored[:k]]
-
-
-def _clauses(text: str) -> list[str]:
-    """按标点切分句，用于分句语义。"""
-    seps = "，,。；;、！？!?\n\t 　"
-    out: list[str] = []
-    buf: list[str] = []
-    for ch in text:
-        if ch in seps:
-            if buf:
-                out.append("".join(buf))
-                buf = []
-        else:
-            buf.append(ch)
-    if buf:
-        out.append("".join(buf))
-    return out
 
 
 def _cosine(a: list[float], b: list[float]) -> float:
@@ -211,21 +132,10 @@ def _cosine(a: list[float], b: list[float]) -> float:
     return dot / (na * nb)
 
 
-def _top_k(
-    names: list[str], mat: list[list[float]], vec: list[float], k: int
-) -> list[str]:
-    """余弦相似度取 top-k，同分按原序稳定。"""
-    scored = [(_cosine(row, vec), i) for i, row in enumerate(mat)]
-    scored.sort(reverse=True)
-    return [names[i] for _, i in scored[:k]]
+_VECS: dict[tuple[tuple[str, ...], int], tuple[Any, list[str], list[list[float]]]] = {}
 
 
-_VECS: dict[tuple[tuple[str, ...], int], tuple[Embedder, list[str], list[list[float]]]] = {}
-
-
-def _vectors(
-    repo: KnowledgeRepository, embedder: Embedder
-) -> tuple[list[str], list[list[float]]]:
+def _vectors(repo: Any, embedder: Any) -> tuple[list[str], list[list[float]]]:
     """原子向量按 (原子集合, embedder 实例) 缓存，避免每轮重算。
 
     缓存里同时存 embedder 引用并用 ``is`` 校验，防止 id 复用导致串味。
@@ -244,41 +154,10 @@ def _vectors(
     return names, mat
 
 
-def build(
-    text: str,
-    repo: KnowledgeRepository,
-    embedder: Embedder | None = None,
-    k_lex: int = K_LEX,
-) -> list[str]:
-    """返回短清单（名称，按 KB 顺序，无重复）。
-
-    ``embedder is None`` 时只走字面 + 修饰常驻，不抛错；注入后额外叠加
-    分句语义 top5 与整句语义 top10。三路取并集，修饰原子始终常驻。
-    """
-    atoms = _atoms(repo)
-    picked: set[str] = set(_modifier_names(repo))
-
-    if embedder is not None and text:
-        names, mat = _vectors(repo, embedder)
-        # 分句语义
-        for c in _clauses(text):
-            picked |= set(_top_k(names, mat, embedder.embed_query(c), K_CLAUSE))
-        # 整句语义
-        picked |= set(_top_k(names, mat, embedder.embed_query(text), K_SENT))
-
-    # 整句字面（段内字符 2-gram + BM25）
-    picked |= set(lex_rank(text, repo, k=k_lex))
-
-    return [a["name"] for a in atoms if a["name"] in picked]
-
-
 def semantic_scores(
-    query: str, repo: KnowledgeRepository, embedder: Embedder | None
+    query: str, repo: Any, embedder: Any | None
 ) -> dict[str, float]:
-    """返回 ``{原子名: 0..1 语义相似度}``；embedder 为空时返回空表。
-
-    复用 :func:`_vectors` 的原子向量缓存，避免与 build() 各算一遍。
-    """
+    """返回 ``{原子名: 0..1 语义相似度}``；embedder 为空时返回空表。"""
     if embedder is None or not query:
         return {}
     names, matrix = _vectors(repo, embedder)
@@ -289,7 +168,7 @@ def semantic_scores(
     }
 
 
-def lex_scores(text: str, repo: KnowledgeRepository) -> dict[str, float]:
+def lex_scores(text: str, repo: Any) -> dict[str, float]:
     """返回 ``{原子名: bm25/(bm25+5)}``，复用 :func:`_lex_index` 的字面索引。
 
     5 是按当前知识包约百个原子的量级取的饱和常数；原子数大幅增长后需重标。

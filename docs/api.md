@@ -194,7 +194,7 @@ event: tool_call
 data: {"name": "recall_atoms", "args_summary": "{\"query\": \"胃脘痞满...\"}"}
 
 event: tool_result
-data: {"name": "recall_atoms", "summary": "20 个候选", "ok": true}
+data: {"name": "recall_atoms", "summary": "15 个候选", "ok": true}
 
 event: state_changed
 data: {"version": 1, "stage": "normalized"}

@@ -106,10 +106,19 @@ def build_chat_model(settings: Settings) -> object:
 
     :func:`build_chat` 把它包成 ``StructuredChat``；Agent 层需要工具调用能力，
     直接拿裸模型。两条路径共用同一套 ``chat_kwargs``，避免参数各写一份。
+
+    ``base_url`` 必填：留空时 ``ChatOpenAI`` 会静默连 ``api.openai.com``，拿着
+    别家的 key 打过去表现为长时间无响应，最后才超时——不如在这里直接说清楚。
+    用官方端点就把 ``TCM_LLM_BASE_URL`` 显式写成 ``https://api.openai.com/v1``。
     """
     api_key = os.getenv(settings.llm_api_key_env, "").strip()
     if not api_key:
         raise LLMUnavailable(f"未设置环境变量 {settings.llm_api_key_env}")
+    if not settings.llm_base_url.strip():
+        raise LLMUnavailable(
+            "未设置 TCM_LLM_BASE_URL：需要一个 OpenAI 兼容端点地址，"
+            "官方端点请显式填写 https://api.openai.com/v1"
+        )
 
     from langchain_openai import ChatOpenAI
 

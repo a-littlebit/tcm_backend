@@ -61,7 +61,7 @@ curl -s localhost:8000/healthz
 
 大模型有两种配法：
 
-- **服务端默认**：`TCM_LLM_MODEL` + `TCM_LLM_BASE_URL` + `TCM_LLM_API_KEY_ENV` 指向的环境变量（默认 `DASHSCOPE_API_KEY`）；
+- **服务端默认**：`TCM_LLM_MODEL` + `TCM_LLM_BASE_URL` + `TCM_LLM_API_KEY_ENV` 指向的环境变量（默认 `DASHSCOPE_API_KEY`）。三者缺一不可——尤其 `TCM_LLM_BASE_URL` 留空会让客户端静默连默认的 `api.openai.com`，最后一轮对话要等到超时才报错；
 - **用户自定义**：登录后点左侧栏「模型」，填 Base URL / 模型 ID / API Key，只影响自己，下一轮生效。
 
 两端都没配时，`POST /messages` 会在开流前返回 `503 llm_unavailable`，前端会直接弹出设置框。

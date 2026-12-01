@@ -119,13 +119,11 @@ class AgentService:
         # 会话状态先于服务状态：忙时给出的是这一轮的信息，而不是配置问题
         if self._container.hub.active(session_id) is not None:
             raise ApiError(409, "session_busy", "本会话还有一轮未结束")
-        # 环境变量没配、用户也没自定义时，发送前就拒绝，别等模型调用才炸
-        if not self._container.llm_config.available(doctor.id):
-            raise ApiError(
-                503,
-                "llm_unavailable",
-                "未配置大模型 API：请在左下角「模型设置」中填写 base_url、API Key 与模型 ID",
-            )
+        # 环境变量没配、用户也没配（或配置缺字段）时，发送前就拒绝：
+        # 否则要等模型请求超时，用户只看到「一直正在思考」。
+        problem = self._container.llm_config.problem(doctor.id)
+        if problem is not None:
+            raise ApiError(503, "llm_unavailable", problem)
         stage = session.values()["inference"].stage
         if stage in FROZEN_STAGES:
             raise ApiError(

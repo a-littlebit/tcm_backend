@@ -118,7 +118,9 @@ curl -X DELETE localhost:8000/api/v1/me/llm-config -H "Authorization: Bearer $TO
 ```
 
 - `source` 三态：`custom`（用户配置）/ `env`（服务端环境变量）/ `none`（都没有）。
-- **明文 Key 永不出接口**，只给 `api_key_hint`。库文件在用户本机，跨机不传输。
+- **明文 Key 永不出接口**，只给 `api_key_hint`；配置按登录账号隔离，只能读写自己的那一份。
+- 保存时会校验 Base URL：缺了或没有 `http(s)://` 前缀直接 422，避免落库后拿别家的 Key 去连
+  默认的 `api.openai.com`（表现为长时间无响应）。
 - 保存后**下一轮对话生效**：会话进行中换模型不会打断当前轮。
 - 两端都没配时，`POST /messages` 在开流前返回 `503 llm_unavailable`，消息内容会提示去左侧
   「模型」按钮配置。

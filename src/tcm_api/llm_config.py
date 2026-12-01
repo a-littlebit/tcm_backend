@@ -5,8 +5,9 @@
 
 安全口径
 --------
-- ``api_key`` 落库是本地 SQLite 明文：密钥属于用户自己、库文件在用户机器上，
-  这条链路没有跨机传输。对外接口**只回掩码**，永不回原值。
+- ``api_key`` 落库是明文（SQLite 列），但**按 ``owner_id`` 隔离**：接口只能读写
+  当前登录用户自己那一行，任何响应都只回掩码，不回明文。
+- 部署在远程时数据库也在服务端，因此这里不假设「库只在本机」。
 - 换 key / 清空配置都会让缓存失效，避免旧模型对象继续被会话使用。
 """
 
@@ -35,21 +36,26 @@ def _mask(api_key: str) -> str:
 def build_openai_model(base_url: str, model: str, api_key: str) -> Any:
     """按用户配置造一个 OpenAI 兼容客户端。
 
+    ``base_url`` 必须是完整地址：留空时 ``ChatOpenAI`` 会默默退回
+    ``api.openai.com``，拿着别家的 key 去连官方端点，表现为长时间无响应、
+    最后才超时——比直接报错难排查得多，所以在构造处就拦住。
+
     不注入 ``enable_thinking``：那是给默认千问端点用的私有字段，第三方
     兼容端点未必认；自定义配置保留 provider 自己的默认行为。
     """
     from langchain_openai import ChatOpenAI
 
+    base = (base_url or "").strip()
+    if not base:
+        raise LLMUnavailable("模型配置缺少 Base URL：请在「模型设置」里重新保存")
     kwargs: dict = {
         "model": model,
         "api_key": api_key,
         "temperature": 0,
         "max_retries": 0,
         "timeout": 60,
+        "base_url": base,
     }
-    base = (base_url or "").strip()
-    if base:
-        kwargs["base_url"] = base
     return ChatOpenAI(**kwargs)
 
 
@@ -107,18 +113,48 @@ class LLMConfigService:
             "updated_at": "",
         }
 
-    def available(self, owner_id: str) -> bool:
-        """有自定义配置，或进程级默认模型可用。"""
-        return self._db.get_llm_config(owner_id) is not None or self._env_llm is not None
+    def problem(self, owner_id: str) -> str | None:
+        """这一轮能不能开跑；不能就返回给用户看的原因。
 
-    def model_for(self, owner_id: str | None) -> Any:
-        """解析这一轮该用哪个模型。没配置就抛 :class:`LLMUnavailable`。"""
-        row = self._db.get_llm_config(owner_id) if owner_id else None
+        放在开流之前判定：等到模型请求里才发现，用户看到的是「一直正在思考」
+        然后超时，比直接提示去补配置难懂得多。
+        """
+        row = self._db.get_llm_config(owner_id)
         if row is None:
             if self._env_llm is None:
-                raise LLMUnavailable(
-                    "未配置大模型 API：请在左下角「模型设置」中填写 base_url、API Key 与模型 ID"
+                return (
+                    "未配置大模型 API：请在左下角「模型设置」中填写 "
+                    "base_url、API Key 与模型 ID"
                 )
+            return None
+        missing = [
+            label
+            for label, value in (
+                ("Base URL", row["base_url"]),
+                ("模型 ID", row["model"]),
+                ("API Key", row["api_key"]),
+            )
+            if not (value or "").strip()
+        ]
+        if missing:
+            return (
+                f"模型配置缺少 {'、'.join(missing)}："
+                "请在左下角「模型设置」里补全后重新保存"
+            )
+        return None
+
+    def available(self, owner_id: str) -> bool:
+        """有自定义配置，或进程级默认模型可用。"""
+        return self.problem(owner_id) is None
+
+    def model_for(self, owner_id: str | None) -> Any:
+        """解析这一轮该用哪个模型。配置不完整就抛 :class:`LLMUnavailable`。"""
+        problem = self.problem(owner_id or "")
+        if problem is not None:
+            raise LLMUnavailable(problem)
+
+        row = self._db.get_llm_config(owner_id) if owner_id else None
+        if row is None:
             return self._env_llm
 
         key = (row["base_url"], row["model"], row["api_key"])

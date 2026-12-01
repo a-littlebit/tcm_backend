@@ -8,7 +8,7 @@ import pytest
 
 from tcm_inference import cli
 from tcm_inference.config import Settings
-from tcm_inference.llm.chat import build_chat, chat_kwargs
+from tcm_inference.llm.chat import build_chat, chat_kwargs, LLMUnavailable
 
 
 def test_bootstrap_help_exits_zero(capsys) -> None:
@@ -52,10 +52,24 @@ def test_build_chat_passes_extra_body(monkeypatch) -> None:
 
     monkeypatch.setattr("langchain_openai.ChatOpenAI", FakeChatOpenAI)
 
-    build_chat(Settings(llm_api_key_env="TCM_TEST_LLM_KEY"))
+    build_chat(
+        Settings(
+            llm_api_key_env="TCM_TEST_LLM_KEY",
+            llm_base_url="https://example.com/v1",
+        )
+    )
 
     assert captured["extra_body"] == {"enable_thinking": False}
     assert captured["api_key"] == "test-key"
+    assert captured["base_url"] == "https://example.com/v1"
+
+
+def test_build_chat_requires_base_url(monkeypatch) -> None:
+    """base_url 留空会静默连 api.openai.com 然后超时，这里要直接拒绝。"""
+    monkeypatch.setenv("TCM_TEST_LLM_KEY", "test-key")
+
+    with pytest.raises(LLMUnavailable):
+        build_chat(Settings(llm_api_key_env="TCM_TEST_LLM_KEY", llm_base_url=""))
 
 
 def test_bootstrap_missing_bundle_exits_nonzero(tmp_path, monkeypatch, capsys) -> None:

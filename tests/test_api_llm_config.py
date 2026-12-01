@@ -15,7 +15,7 @@ from tcm_agent.session import SessionStore
 from tcm_api.llm_config import LLMConfigService, build_openai_model, _mask
 from tcm_inference.llm.chat import LLMUnavailable
 
-from api_support import make_client, make_container, sign_in
+from api_support import make_client, make_container, new_session, sign_in
 
 
 class _CountingLLM:
@@ -166,6 +166,32 @@ async def test_first_config_requires_key(fake_deps, tmp_path) -> None:
 
 
 @pytest.mark.anyio
+async def test_incomplete_config_rejected_before_stream(fake_deps, tmp_path) -> None:
+    """缺 base_url 必须在开流前拒绝，而不是让前端「一直正在思考」到超时。"""
+    container = make_container(fake_deps, tmp_path)
+    app = make_container_app(container)
+
+    async with make_client(app) as client:
+        headers = await sign_in(client)
+        session_id = await new_session(client, headers)
+        user = container.db.get_user_by_username_with_hash("doctor_li")
+        # 绕过 schema 直写，模拟历史数据 / 手工改库留下的半套配置
+        container.db.save_llm_config(user["id"], "   ", "m", "sk-abcdefgh")
+
+        response = await client.post(
+            f"/api/v1/sessions/{session_id}/messages",
+            json={"text": "胃痛"},
+            headers=headers,
+        )
+
+    body = response.json()["error"]
+    assert response.status_code == 503
+    assert body["code"] == "llm_unavailable"
+    assert "Base URL" in body["message"]
+    container.close()
+
+
+@pytest.mark.anyio
 async def test_config_requires_auth(fake_deps, tmp_path) -> None:
     container = make_container(fake_deps, tmp_path)
     app = make_container_app(container)
@@ -229,6 +255,22 @@ def test_env_model_is_used_when_no_custom_config(tmp_path) -> None:
     env_llm = _CountingLLM()
     service, user_id = _service(tmp_path, env_llm=env_llm)
     assert service.model_for(user_id) is env_llm
+
+
+def test_incomplete_stored_config_fails_fast(tmp_path) -> None:
+    """半套配置不能落成「默认 OpenAI 端点 + 别家 key」这种静默错误。"""
+    service, user_id = _service(tmp_path)
+    service._db.save_llm_config(user_id, "", "m", "key-123456")
+
+    assert service.available(user_id) is False
+    assert "Base URL" in (service.problem(user_id) or "")
+    with pytest.raises(LLMUnavailable):
+        service.model_for(user_id)
+
+
+def test_build_model_rejects_empty_base_url() -> None:
+    with pytest.raises(LLMUnavailable):
+        build_openai_model("", "m", "key-123456")
 
 
 def test_mask_keeps_head_and_tail() -> None:

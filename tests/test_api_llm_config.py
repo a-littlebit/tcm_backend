@@ -278,6 +278,28 @@ def test_missing_config_becomes_error_event(fake_deps) -> None:
     assert "模型设置" in errors[0]["message"]
 
 
+class _UnauthorizedLLM:
+    """模拟 provider 的 401：Key 填错时不该显示成「内部错误」。"""
+
+    def bind_tools(self, specs):
+        return self
+
+    def invoke(self, messages):
+        exc = RuntimeError("Incorrect API key provided")
+        exc.status_code = 401
+        raise exc
+
+
+def test_rejected_key_becomes_config_hint(fake_deps) -> None:
+    store = SessionStore(fake_deps, _UnauthorizedLLM())
+
+    events = _collect(store.get("s1"), "你好")
+
+    errors = [e for e in events if e["type"] == "error"]
+    assert errors and errors[0]["code"] == "llm_unavailable"
+    assert "HTTP 401" in errors[0]["message"]
+
+
 def make_container_app(container):
     from tcm_api.app import create_app
 

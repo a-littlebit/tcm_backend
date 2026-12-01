@@ -363,6 +363,15 @@ def _exception_event(exc: BaseException) -> events.Event:
     if isinstance(exc, LLMUnavailable):
         # 流已经开始，无法再用 HTTP 状态码；前端按这个 code 弹配置弹窗。
         return events.error("llm_unavailable", str(exc))
+    # Key 错 / 模型名不存在 / 端点路径错，provider 会回 401·403·404。
+    # 这属于配置问题，不该报成 internal_error，前端要能直接引导去改配置。
+    status = getattr(exc, "status_code", None)
+    if isinstance(status, int) and status in (401, 403, 404):
+        return events.error(
+            "llm_unavailable",
+            f"模型端点拒绝调用（HTTP {status}）：请检查模型设置里的 "
+            "Base URL、模型 ID 与 API Key",
+        )
     return events.error("internal_error", f"{type(exc).__name__}: {exc}")
 
 

@@ -10,6 +10,9 @@ class Settings(BaseSettings):
     neo4j_user: str = "neo4j"
     neo4j_password: str = ""
     neo4j_database: str = "neo4j"
+    # 知识后端：neo4j（图查询，含子图预览）或 memory（直接读发布包，省掉 Neo4j）。
+    # 2C2G 单机演示用 memory：图预览接口会返回 503，其余辨证/召回/安全完全一致。
+    graph_backend: str = "neo4j"
 
     embed_backend: str = "onnx"
     embed_model: str = "BAAI/bge-small-zh-v1.5"

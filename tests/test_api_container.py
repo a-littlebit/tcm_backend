@@ -1,11 +1,10 @@
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 
-from tcm_api.container import Container, _build_repo
+from tcm_api.container import Container
 from tcm_api.deps import Doctor, current_doctor
 from tcm_api.errors import install_handlers
 from tcm_api.security import encode_token
-from tcm_inference.config import Settings
 
 SECRET = "test-secret-at-least-32-characters-long"
 
@@ -96,43 +95,3 @@ def test_container_requires_secret(tmp_path, fake_repo) -> None:
 
     with pytest.raises(ValueError, match="TCM_API_JWT_SECRET"):
         Container.build_for_tests(repo=fake_repo, data_dir=tmp_path, jwt_secret="")
-
-
-def test_graph_backend_defaults_to_neo4j() -> None:
-    assert Settings().graph_backend == "neo4j"
-
-
-def test_graph_backend_memory_skips_neo4j(monkeypatch) -> None:
-    """2C2G 部署用内存仓：不构造 Neo4j 驱动，直接读发布包。"""
-    built: dict = {}
-
-    class FakeMemory:
-        def __init__(self, root) -> None:
-            built["root"] = root
-
-    monkeypatch.setattr("tcm_inference.graph.memory.InMemoryRepository", FakeMemory)
-
-    repo = _build_repo(Settings(bundle_dir="/bundle", graph_backend="memory"))
-
-    assert isinstance(repo, FakeMemory)
-    assert built["root"] == "/bundle"
-
-
-def test_graph_backend_defaults_to_neo4j() -> None:
-    assert Settings().graph_backend == "neo4j"
-
-
-def test_graph_backend_memory_skips_neo4j(monkeypatch) -> None:
-    """2C2G 部署用内存仓：不构造 Neo4j 驱动，直接读发布包。"""
-    built: dict = {}
-
-    class FakeMemory:
-        def __init__(self, root) -> None:
-            built["root"] = root
-
-    monkeypatch.setattr("tcm_inference.graph.memory.InMemoryRepository", FakeMemory)
-
-    repo = _build_repo(Settings(bundle_dir="/bundle", graph_backend="memory"))
-
-    assert isinstance(repo, FakeMemory)
-    assert built["root"] == "/bundle"

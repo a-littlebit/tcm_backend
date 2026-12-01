@@ -21,24 +21,6 @@ from .modules.agent.runs import RunHub
 _AUTO = object()
 
 
-def _build_repo(core):
-    """按 ``TCM_GRAPH_BACKEND`` 选知识后端。
-
-    ``memory`` 直接读发布包，不连 Neo4j：2C2G 单机部署省掉 JVM 与导图步骤，
-    代价是图预览接口不可用（子图探索需要真实图）。辨证、召回、安全都只走
-    ``KnowledgeRepository`` 接口，两种实现等价。
-    """
-    if str(core.graph_backend).strip().lower() == "memory":
-        from tcm_inference.graph.memory import InMemoryRepository
-
-        return InMemoryRepository(core.bundle_dir)
-
-    from tcm_inference.graph.neo4j_repo import Neo4jRepository
-
-    return Neo4jRepository(core)
-
-
-
 @dataclass
 class Container:
     settings: ApiSettings
@@ -58,6 +40,7 @@ class Container:
 
         from tcm_inference.bundle import load_bundle
         from tcm_inference.config import Settings
+        from tcm_inference.graph.neo4j_repo import Neo4jRepository
         from tcm_inference.llm.chat import LLMUnavailable, build_chat_model
         from tcm_inference.retrieval.ancient import AncientRetriever
         from tcm_inference.retrieval.onnx_embed import OnnxEmbeddings
@@ -65,7 +48,7 @@ class Container:
         settings.require_jwt_secret()  # 未配置就起不来，不用随机密钥兜底
 
         core = Settings()
-        repo = _build_repo(core)
+        repo = Neo4jRepository(core)
         embedder = OnnxEmbeddings(Path(core.artifact_dir) / "bge-small-zh-v1.5")
         ancient = AncientRetriever(
             load_bundle(core.bundle_dir), core.artifact_dir, embedder

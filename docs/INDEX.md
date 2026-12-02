@@ -12,6 +12,7 @@
 | [docs/offline.md](offline.md) | 发布包格式、manifest 字段、bootstrap 幂等性与失败语义。 |
 | [docs/decisions.md](decisions.md) | 关键取舍与支撑数字（来自原型实验），解释「为什么这么定」。 |
 | [docs/agent-feedback-2026-11-24.md](agent-feedback-2026-11-24.md) | 一次真实医生会话的 12 条反馈及逐条核验，记录 Agent 体验的改进来源。 |
+| [docs/design/2026-12-02-need-ranking.md](design/2026-12-02-need-ranking.md) | 待实施设计：按 need 排序、唯一证型出方、多证成立转人工鉴别。 |
 
 ## 历史归档
 

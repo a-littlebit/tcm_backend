@@ -23,6 +23,8 @@ class EvidenceItem(BaseModel):
     matched_atoms: list[str] = []
     satisfied_by: list[str] = []
     missing: list[str] = []
+    # 全部候选原子已被否认/撤回：这项不可能再靠追问补上。
+    blocked: bool = False
 
 
 class Candidate(BaseModel):
@@ -41,6 +43,8 @@ class Candidate(BaseModel):
     s: int
     t_ratio: float = 0.0
     need: int | None = None
+    # 因关键判据被否认而不可达的项，供面板与提示词说明「需医生改判」。
+    blocked_for_confirm: list[str] = []
     # 该证型的门槛（默认 2/2，个别证型用 gate 覆盖），追问按它拆分主/次缺口。
     min_primary: int = 2
     min_secondary: int = 2

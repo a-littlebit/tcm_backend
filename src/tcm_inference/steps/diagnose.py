@@ -77,8 +77,13 @@ def _eval_item(
     groups: dict[str, list[str]],
     kind: str,
     strict_groups: bool = False,
+    unavailable: set[str] | None = None,
 ) -> EvidenceItem:
-    """一项判据是否满足：alternatives 之间取或，组内原子取或。"""
+    """一项判据是否满足：alternatives 之间取或，组内原子取或。
+
+    ``unavailable`` 是已否认/已撤回的原子：它们只能留痕，不能再作为可补项。
+    """
+    unavailable = unavailable or set()
     matched: list[str] = []
     satisfied_by: list[str] = []
     for ref in item.get("alternatives", []):
@@ -87,13 +92,19 @@ def _eval_item(
         matched.extend(atoms)
         if present:
             satisfied_by.extend(present)
+    matched_set = set(matched)
+    available = matched_set - unavailable
     return EvidenceItem(
         kind=kind,  # type: ignore[arg-type]
         text=item.get("text", ""),
         satisfied=bool(satisfied_by),
-        matched_atoms=sorted(set(matched)),
+        matched_atoms=sorted(matched_set),
         satisfied_by=sorted(set(satisfied_by)),
-        missing=[repo.atom(a)["name"] for a in sorted(set(matched) - set(satisfied_by))],
+        missing=[
+            repo.atom(a)["name"]
+            for a in sorted(available - set(satisfied_by))
+        ],
+        blocked=bool(matched_set) and not available,
     )
 
 
@@ -157,13 +168,17 @@ def diagnose(
     hits: list[SymptomHit],
     repo: KnowledgeRepository,
     profile: object | None = None,
+    unavailable: set[str] | None = None,
 ) -> DiagnosisSnapshot:
     """返回按 need 升序的证型候选快照（含 excluded）。
 
     ``profile`` 预留给后续步骤（人口学修正），当前判据不依赖它。
+    ``unavailable`` 是已否认/已撤回的原子，不能作为可补项。
     """
     del profile  # 当前原型判据不使用人口学信息
-    by_atom = _hits_by_atom(hits)
+    unavailable = unavailable or set()
+    # 已否认/已撤回的原子即使出现在 hits 里也不算证据。
+    by_atom = _hits_by_atom([h for h in hits if h.atom_id not in unavailable])
     groups = repo.atom_groups
     rows: list[Candidate] = []
 
@@ -177,7 +192,7 @@ def diagnose(
 
         primary_items: list[EvidenceItem] = []
         for item in syn["primary"]:
-            ev = _eval_item(repo, item, by_atom, groups, "primary")
+            ev = _eval_item(repo, item, by_atom, groups, "primary", unavailable=unavailable)
             evidence.append(ev)
             if not item.get("alternatives"):
                 unjudgeable.append(item.get("text", ""))
@@ -186,7 +201,7 @@ def diagnose(
 
         secondary_items: list[EvidenceItem] = []
         for item in syn["secondary"]:
-            ev = _eval_item(repo, item, by_atom, groups, "secondary")
+            ev = _eval_item(repo, item, by_atom, groups, "secondary", unavailable=unavailable)
             evidence.append(ev)
             if not item.get("alternatives"):
                 unjudgeable.append(item.get("text", ""))
@@ -239,18 +254,25 @@ def diagnose(
         else:
             tier = "excluded"
 
-        # need = 还差几项判据才能 confirmed。有原子映射的判据项少于门槛时，
-        # 无论怎么补都到不了 confirmed，记 None 并排到最后、不参与追问。
-        reachable = len(primary_items) >= min_p and len(secondary_items) >= min_s
+        # need = 还差几项判据才能 confirmed。两类不可达：
+        # 1) 有原子映射的判据项本身就少于门槛（如 S-09）；
+        # 2) 剩余可补项少于门槛——被否认/撤回的原子不再算可补。
+        usable_p = [e for e in primary_items if not e.blocked]
+        usable_s = [e for e in secondary_items if not e.blocked]
+        reachable = len(usable_p) >= min_p and len(usable_s) >= min_s
         need = (
             max(0, min_p - m) + max(0, min_s - s) if reachable else None
         )
 
+        blocked_for_confirm = [
+            e.text for e in primary_items + secondary_items if e.blocked
+        ]
+
         missing_for_confirm: list[str] = []
         # excluded 也给追问建议：否则用户只知道"判不出来"，不知道该补什么。
-        if tier != "confirmed":
-            miss_p = [e.text for e in primary_items if not e.satisfied]
-            miss_s = [e.text for e in secondary_items if not e.satisfied]
+        if tier != "confirmed" and reachable:
+            miss_p = [e.text for e in usable_p if not e.satisfied]
+            miss_s = [e.text for e in usable_s if not e.satisfied]
             lack_p = max(0, min_p - m)
             lack_s = max(0, min_s - s)
             if lack_p:
@@ -270,6 +292,7 @@ def diagnose(
             s=s,
             t_ratio=round(t_ratio, 4),
             need=need,
+            blocked_for_confirm=blocked_for_confirm,
             min_primary=min_p,
             min_secondary=min_s,
             evidence=evidence,
@@ -299,7 +322,7 @@ def _missing_unique_to(a: Candidate, b: Candidate) -> list[str]:
     out: list[str] = []
     for e in a.evidence:
         text = (e.text or "").strip()
-        if e.satisfied or not text or not e.matched_atoms:
+        if e.satisfied or getattr(e, "blocked", False) or not text or not e.matched_atoms:
             continue
         if e.kind not in ("primary", "secondary"):
             continue
@@ -356,7 +379,12 @@ def run(state: InferenceState, deps: Deps) -> InferenceState:
     继续问，只有出方步骤才要求 ``top`` 存在。
     """
     precheck(state, deps)
-    snapshot = diagnose(symptom_hits(state, deps.repo), deps.repo)
+    unavailable = {
+        aid for aid, ev in state.evidence.items() if ev.status != "active"
+    }
+    snapshot = diagnose(
+        symptom_hits(state, deps.repo), deps.repo, unavailable=unavailable
+    )
     return state.model_copy(update={
         "diagnosis": snapshot,
         "stage": Stage.DIAGNOSED,

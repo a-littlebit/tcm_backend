@@ -51,7 +51,14 @@ def _top_lines(snapshot: DiagnosisSnapshot) -> list[dict]:
 
 
 def _gap_text(cand) -> str:
-    return "判据缺原子映射，无法补全" if cand.need is None else f"还缺 {cand.need} 项判据"
+    if cand.need is None:
+        if cand.blocked_for_confirm:
+            return (
+                "关键判据已被患者否认，自动追问不可达，需医生改判："
+                + "、".join(cand.blocked_for_confirm[:3])
+            )
+        return "判据缺原子映射，无法补全"
+    return f"还缺 {cand.need} 项判据"
 
 
 def _questions(state) -> list[str]:

@@ -185,6 +185,7 @@ def _diagnosis(state: AgentState, deps: Any) -> DiagnosisView:
                 for atom_id in item.satisfied_by
             ],
             "missing": list(item.missing),
+            "blocked": item.blocked,
         }
         for item in top.evidence
     ] if top is not None else []

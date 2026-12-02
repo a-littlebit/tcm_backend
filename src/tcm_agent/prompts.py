@@ -134,6 +134,12 @@ def _diagnosis_lines(state: InferenceState, deps) -> list[str]:
         out.append("判据命中：" + "；".join(parts))
     if top is not None and top.missing_for_confirm:
         out.append("待补：" + "；".join(top.missing_for_confirm))
+    if top is not None and top.blocked_for_confirm:
+        out.append(
+            "已被否认，不可再追问："
+            + "；".join(top.blocked_for_confirm[:3])
+            + "；请提示医生人工判断"
+        )
     if snap.composite is not None:
         hint = snap.composite
         names = "、".join(hint.names) or "多个证型"

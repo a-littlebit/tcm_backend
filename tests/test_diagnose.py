@@ -313,3 +313,25 @@ def test_sort_by_need_then_syndrome_id():
     assert [c.syndrome_id for c in snap.candidates[:2]] == ["S-A", "S-B"]
     needs = [c.need for c in snap.candidates]
     assert needs == sorted(n for n in needs if n is not None)
+
+
+def test_denied_criterion_is_not_a_gap():
+    """患者否认的判据不算缺口，也不能再被追问；证型按剩余可补项判可达。"""
+    hits = [
+        _hit("L1-S001", "胃脘痞满"),
+        _hit("L1-S002", "胃痛"),
+        _hit("L1-S003", "纳呆"),
+        _hit("L1-S004", "嗳气"),
+    ]
+    snap = diagnose(hits, FakeRepo(syndromes=[_base_syndrome()], atoms=ATOMS))
+    assert snap.candidates[0].need == 0
+
+    blocked = diagnose(
+        hits,
+        FakeRepo(syndromes=[_base_syndrome()], atoms=ATOMS),
+        unavailable={"L1-S001", "L1-S002"},
+    )
+    cand = _candidate(blocked)
+    assert cand.need is None       # 主症两项全被否认，证型不可达
+    assert cand.blocked_for_confirm == ["胃脘痞满", "胃痛"]
+    assert not cand.missing_for_confirm

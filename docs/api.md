@@ -175,6 +175,11 @@ Agent 只能看到当前阶段绑定的工具（`tcm_agent.state.STAGE_TOOLS`）
 | `finish` | formulated | 结束本次会话 |
 | `generate_emr` | formulated | 生成病历 |
 
+两个及以上证型同时 `confirmed` 时，`diagnose` 返回 `composite`（证型列表 + 鉴别项），
+**不生成追问、也不进入 `formulated`**；此时调用 `recommend_formulas` 返回
+`composite_suspected`，提示交医生鉴别。判定与追问问的都是 `need`（还差几项判据），
+`need=0` 即 `confirmed`。
+
 ## 1. 发一句话，收事件流
 
 ```bash

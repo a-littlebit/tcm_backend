@@ -41,13 +41,17 @@ def _top_lines(snapshot: DiagnosisSnapshot) -> list[dict]:
             "syndrome_id": cand.syndrome_id,
             "name": cand.name,
             "tier": cand.tier,
-            "score": cand.score,
+            "need": cand.need,
             "m": cand.m,
             "s": cand.s,
             "missing_for_confirm": cand.missing_for_confirm,
         }
         for cand in snapshot.candidates[:3]
     ]
+
+
+def _gap_text(cand) -> str:
+    return "判据缺原子映射，无法补全" if cand.need is None else f"还缺 {cand.need} 项判据"
 
 
 def _questions(state) -> list[str]:
@@ -78,11 +82,25 @@ def build_diagnose(service, deps) -> ToolSpec:
         assert isinstance(snapshot, DiagnosisSnapshot)
         enough, confirmed = sufficiency(diagnosed, deps)
 
-        if snapshot.top is None or not enough:
+        composite = snapshot.composite
+        if composite is not None:
+            # 多证同时成立：不排序、不追问、不出方，原样交给医生判断。
+            after = diagnosed
+            outcome = success(
+                after,
+                f"多个证型同时成立（{'、'.join(composite.names)}），不出方，需医生介入",
+                stage=after.stage.value,
+                sufficient=False,
+                confirmed_atoms=confirmed,
+                candidates=_top_lines(snapshot),
+                composite=composite.model_dump(),
+                note="请把鉴别项交医生判断，不要继续追问，也不要调用 recommend_formulas",
+            )
+        elif snapshot.top is None or not enough:
             after = service.run_followup(diagnosed)  # -> awaiting_followup
             reason = (
                 "没有证型达到疑似档" if snapshot.top is None
-                else f"确证原子 {confirmed} 个，尚不足以出方"
+                else f"{snapshot.top.name} {_gap_text(snapshot.top)}"
             )
             outcome = success(
                 after,
@@ -97,16 +115,11 @@ def build_diagnose(service, deps) -> ToolSpec:
             after = diagnosed
             outcome = success(
                 after,
-                f"辨证完成：{snapshot.top.name}（{snapshot.top.tier}，得分 {snapshot.top.score:.2f}）",
+                f"辨证完成：{snapshot.top.name}（{snapshot.top.tier}，证据齐备）",
                 stage=after.stage.value,
                 sufficient=True,
                 confirmed_atoms=confirmed,
                 candidates=_top_lines(snapshot),
-                composite=(
-                    snapshot.composite.model_dump()
-                    if snapshot.composite is not None
-                    else None
-                ),
             )
 
         return ToolOutcome(

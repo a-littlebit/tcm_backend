@@ -11,7 +11,7 @@
    Evidence（原子证据，带来源与置信度）
         │
         ▼
-   diagnose：主症/次症/舌脉加权 → 档位、得分、判据命中、待补项
+   diagnose：数判据 → 档位、缺几项（need）、判据命中、待补项
         │
         ├─ 证据不足 → awaiting_followup（追问清单）
         │
@@ -54,8 +54,10 @@
 
 关键转移：
 
-- 任何证据变更都会清空下游结论并回到 `normalized`；`diagnose` 产出 `diagnosed` 或 `awaiting_followup`。
-- `recommend_formulas` 只在证据充分时放行，产出 `formulated`。
+- 任何证据变更都会清空下游结论并回到 `normalized`；`diagnose` 在 0 个 `confirmed`
+  时产出 `awaiting_followup`（带追问清单），否则留在 `diagnosed`。
+- `recommend_formulas` 只在恰好一个 `confirmed` 时放行，产出 `formulated`；
+  两个及以上 `confirmed` 返回 `composite_suspected`，停在 `diagnosed` 等医生鉴别。
 - `finish` 写 `completed`；`completed` 与 `halted` 都是冻结态，新回合在入口直接被拒绝。
 - 红旗命中直接写 `halted` 并清空 `diagnosis / followup / formulas / ancient`，不经过 Agent 判断。
 
@@ -80,34 +82,52 @@
 
 ## 3. 辨证算法
 
-证据统一表示成 `Evidence(atom_id, name, source, confidence, status, ...)`。`source` 取 `text / click / tongue_model / pulse_device / doctor / agent`，不同来源只影响置信度与展示，不改变打分公式。
+证据统一表示成 `Evidence(atom_id, name, source, confidence, status, ...)`。`source`
+取 `text / click / tongue_model / pulse_device / doctor / agent`，不同来源只影响
+置信度与展示，不改变判据计数。
 
-打分权重固定：
+**核心量是 `need`：还差几项判据才能确诊。**
 
 ```text
-score = 0.40 × p_ratio + 0.35 × s_ratio + 0.25 × t_ratio
+need = max(0, min_primary - m) + max(0, min_secondary - s)
 ```
 
 - `m` / `s`：命中的主症 / 次症项数，按原子去重，主症优先计数，同一原子不重复算两次。
-- `p_ratio = min(m / 2, 1)`，`s_ratio = min(s / 5, 1)`。
-- `t_ratio`：舌色、舌苔、舌形、脉象放在同一池里，按每项的有效 `cap` 加权，`Σ(hit × cap) / Σcap`。自述/点选 `cap=1.0`，多模态按 `recognition_cap` 打折；舌色与脉象同时来自多模态时另加 `0.10` 排序加成，但不叫置信度。
+- 只统计门槛项；舌脉不参与 `need`，只作为判据展示与医生参考。
+- 因此 **`need == 0` 当且仅当 `confirmed`**，这是排序与追问共用的唯一口径。
+- 判据项缺原子映射、门槛永远补不到的证型（S-09），`need = None`，排最后且不参与追问。
 
 档位：
 
 | 档位 | 条件 |
 |---|---|
-| `confirmed` | `m >= 2` 且 `s >= 2`（门槛可被证型 `gate` 覆盖） |
+| `confirmed` | `m >= min_primary` 且 `s >= min_secondary`（门槛默认 2/2，可被证型 `gate` 覆盖） |
 | `suspected` | `m + s >= 2`，且至少一项达到门槛 |
 | `excluded` | 其余 |
 
-`top` 是排序后第一个非 `excluded` 候选；全部排除时 `top=None`，但保留候选和 `missing_for_confirm` 供追问。两个 `confirmed` 候选分差 `< 0.10` 且存在互斥的未满足鉴别项时，给出 `composite` 兼证提示。
+排序：
 
-**出方充分性**与辨证档位分开：
+```text
+(need, tier, syndrome_id)
+```
 
-- `confirmed` 直接放行；
-- `suspected` 还必须满足：确证原子 ≥ 3（`confidence >= 0.85`）、主症至少 1 项由确证证据支撑、次症 ≥ 1 或主症 ≥ 3。
+不再按分数排序。分数是构造评测集时代用来比较方案的产物，指南只规定「够 / 不够」，
+不提供排序依据。`need` 相同按 `syndrome_id` 字典序，保证输出可复现；多证同时成立时
+这个顺序只用于展示，**不代表主次**。
 
-判据命中会同时进入 Agent 上下文和医生端快照：每条判据给出 `kind / text / satisfied / hit_names / missing`，未命中项也展示，Agent 才能据此追问。
+**复合证型**：两个及以上 `confirmed` 时给出 `composite`，列出全部证型与「一方独有、
+尚未满足」的判据项，供医生鉴别；不排序、不追问、不出方。
+
+**出方闸门**只有一条：
+
+| confirmed 数量 | 行为 |
+|---:|---|
+| 0 | 追问 `need` 最少的目标，不出方 |
+| 1 | 出方 |
+| ≥2 | 疑似复合，交医生鉴别，不出方 |
+
+判据命中会同时进入 Agent 上下文和医生端快照：每条判据给出
+`kind / text / satisfied / hit_names / missing`，未命中项也展示，Agent 才能据此追问。
 
 ## 4. 召回与融合
 

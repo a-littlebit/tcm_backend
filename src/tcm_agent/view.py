@@ -195,7 +195,7 @@ def _diagnosis(state: AgentState, deps: Any) -> DiagnosisView:
                 "syndrome_id": top.syndrome_id,
                 "name": top.name,
                 "tier": top.tier,
-                "score": top.score,
+                "need": top.need,
                 "m": top.m,
                 "s": top.s,
             }
@@ -207,7 +207,7 @@ def _diagnosis(state: AgentState, deps: Any) -> DiagnosisView:
                 "syndrome_id": cand.syndrome_id,
                 "name": cand.name,
                 "tier": cand.tier,
-                "score": cand.score,
+                "need": cand.need,
             }
             for cand in snap.candidates[:3]
         ],

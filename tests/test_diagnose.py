@@ -227,8 +227,8 @@ def test_missing_group_is_a_hard_error():
         diagnose([_hit("L1-S001", "胃脘痞满")], repo)
 
 
-def test_composite_requires_close_score_and_exclusive_criteria():
-    """两个证型同分且各有独有未满足项才构成可鉴别的兼证。"""
+def test_multiple_confirmed_is_composite_without_ranking():
+    """两个证型同时 confirmed 即复合：不比较分数，列出各自独有未满足项。"""
     a = _base_syndrome(
         sid="S-A",
         name="甲证",
@@ -257,7 +257,59 @@ def test_composite_requires_close_score_and_exclusive_criteria():
 
     snap = diagnose(hits, repo)
     assert [c.tier for c in snap.candidates] == ["confirmed", "confirmed"]
-    assert snap.candidates[0].score == snap.candidates[1].score
     assert snap.composite is not None
-    assert snap.composite.tie is True
+    assert snap.composite.syndrome_ids == ["S-A", "S-B"]
+    assert snap.composite.names == ["甲证", "乙证"]
+    assert "甲独有次症" in snap.composite.discriminators
     assert "乙独有次症" in snap.composite.discriminators
+    # 旧字段不再写入
+    assert snap.composite.primary_id is None
+    assert snap.composite.gap is None
+
+
+def test_single_confirmed_is_not_composite():
+    repo = FakeRepo(syndromes=[_base_syndrome()], atoms=ATOMS)
+    snap = diagnose(
+        [_hit("L1-S001", "胃脘痞满"), _hit("L1-S002", "胃痛"),
+         _hit("L1-S003", "纳呆"), _hit("L1-S004", "嗳气")],
+        repo,
+    )
+    assert snap.candidates[0].tier == "confirmed"
+    assert snap.composite is None
+
+
+def test_need_matches_gap_and_zero_iff_confirmed():
+    """need = 门槛缺口；need==0 当且仅当 confirmed。"""
+    repo = FakeRepo(syndromes=[_base_syndrome()], atoms=ATOMS)
+    ordered = ["L1-S001", "L1-S002", "L1-S003", "L1-S004"]
+    names = {"L1-S001": "胃脘痞满", "L1-S002": "胃痛",
+             "L1-S003": "纳呆", "L1-S004": "嗳气"}
+    for n in range(5):
+        cand = _candidate(diagnose([_hit(a, names[a]) for a in ordered[:n]], repo))
+        assert cand.need == 4 - n
+        assert (cand.need == 0) is (cand.tier == "confirmed")
+
+
+def test_unreachable_syndrome_gets_none_and_sorts_last():
+    """判据项少于门槛的证型永远补不到 confirmed：need=None，排最后。"""
+    short = _base_syndrome(sid="S-SHORT", name="残证", primary=[_item("胃脘痞满", "L1-S001")])
+    full = _base_syndrome(sid="S-FULL", name="全证")
+    repo = FakeRepo(syndromes=[short, full], atoms=ATOMS)
+
+    snap = diagnose([_hit("L1-S001", "胃脘痞满")], repo)
+    short_cand = _candidate(snap, "残证")
+    assert short_cand.need is None
+    assert snap.candidates[-1].syndrome_id == "S-SHORT"
+
+
+def test_sort_by_need_then_syndrome_id():
+    """need 小的在前；同 need 按 syndrome_id 字典序。"""
+    a = _base_syndrome(sid="S-B", name="乙证")
+    b = _base_syndrome(sid="S-A", name="甲证")
+    repo = FakeRepo(syndromes=[a, b], atoms=ATOMS)
+
+    snap = diagnose([_hit("L1-S001", "胃脘痞满")], repo)
+    # 两者 m=1、need=3，按 id 应为 S-A、S-B
+    assert [c.syndrome_id for c in snap.candidates[:2]] == ["S-A", "S-B"]
+    needs = [c.need for c in snap.candidates]
+    assert needs == sorted(n for n in needs if n is not None)

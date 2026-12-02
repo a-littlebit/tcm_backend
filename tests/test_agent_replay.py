@@ -152,4 +152,6 @@ def test_agent_sequence_matches_direct_call(repo) -> None:
             print("  " + line)
 
     assert not mismatched, f"{len(mismatched)} 例不一致"
-    assert checked_formula >= 30, f"出方对照样本太少（{checked_formula}），回归失去意义"
+    # 出方条件收紧为「唯一 confirmed」后，55 例里约 23 例会真正出方；
+    # 多证成立与证据不足的用例只对照辨证结论。
+    assert checked_formula >= 20, f"出方对照样本太少（{checked_formula}），回归失去意义"

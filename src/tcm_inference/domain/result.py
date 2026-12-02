@@ -26,33 +26,52 @@ class EvidenceItem(BaseModel):
 
 
 class Candidate(BaseModel):
-    """一个证型候选及其档位、得分与判据明细。"""
+    """一个证型候选及其档位、缺口与判据明细。
+
+    ``need`` 是「还差几项判据才能 confirmed」；``None`` 表示按现有判据
+    （有原子映射的项）永远补不到门槛。``score`` 只为兼容旧快照保留，
+    不再参与排序或任何判定。
+    """
 
     syndrome_id: str
     name: str
     tier: Tier
-    score: float
+    score: float = 0.0
     m: int
     s: int
-    t_ratio: float
+    t_ratio: float = 0.0
+    need: int | None = None
+    # 该证型的门槛（默认 2/2，个别证型用 gate 覆盖），追问按它拆分主/次缺口。
+    min_primary: int = 2
+    min_secondary: int = 2
     evidence: list[EvidenceItem] = []
     missing_for_confirm: list[str] = []
 
 
 class CompositeHint(BaseModel):
-    """两个证型同时成立且得分接近时的提示。
+    """多个证型同时成立时的提示，交医生人工鉴别。
 
-    ``tie=True`` 表示得分完全持平，现有证据无法区分，应追问而不是硬选。
-    ``discriminators`` 是「只属于其中一方、且尚未满足」的判据项。
+    ``discriminators`` 是「只属于其中一方、且尚未满足」的判据项，仅供展示，
+    系统不会据此自动追问。旧字段（``primary_*`` / ``gap`` / ``tie``）只为
+    反序列化历史快照保留，不再写入。
     """
 
-    primary_id: str
-    primary_name: str
-    secondary_id: str
-    secondary_name: str
-    gap: float
-    tie: bool
+    syndrome_ids: list[str] = []
+    names: list[str] = []
     discriminators: list[str] = []
+    primary_id: str | None = None
+    primary_name: str | None = None
+    secondary_id: str | None = None
+    secondary_name: str | None = None
+    gap: float | None = None
+    tie: bool = False
+
+    @model_validator(mode="after")
+    def _backfill_legacy(self) -> CompositeHint:
+        if not self.syndrome_ids and self.primary_id and self.secondary_id:
+            self.syndrome_ids = [self.primary_id, self.secondary_id]
+            self.names = [self.primary_name or "", self.secondary_name or ""]
+        return self
 
 
 class DiagnosisSnapshot(BaseModel):

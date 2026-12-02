@@ -135,6 +135,11 @@ class InferenceService:
 
         state = self.run_diagnose(state)
         snapshot = state.diagnosis
-        if isinstance(snapshot, DiagnosisSnapshot) and snapshot.top is not None:
+        # 多证同时成立时停在辨证：不出方，等医生鉴别。
+        if (
+            isinstance(snapshot, DiagnosisSnapshot)
+            and snapshot.top is not None
+            and snapshot.composite is None
+        ):
             state = self.run_formulas(state)
         return state

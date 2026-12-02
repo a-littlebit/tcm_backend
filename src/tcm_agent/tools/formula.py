@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
+from tcm_inference.domain.result import DiagnosisSnapshot
 from tcm_inference.domain.state import AuditEvent, InferenceState, Stage
 from tcm_inference.steps.base import Result
 from tcm_inference.steps.formulas import sufficiency
@@ -84,12 +85,29 @@ def build_recommend(service, deps) -> ToolSpec:
         require_stage(state, Stage.DIAGNOSED)
 
         current = state["inference"]
-        enough, confirmed = sufficiency(current, deps)
-        if not enough:
+        snap = current.diagnosis
+        confirmed_list = (
+            [c for c in snap.candidates if c.tier == "confirmed"]
+            if isinstance(snap, DiagnosisSnapshot)
+            else []
+        )
+        if len(confirmed_list) >= 2:
+            names = "、".join(c.name for c in confirmed_list)
             raise ToolError(
-                "insufficient_evidence",
-                f"确证原子 {confirmed} 个，闸门未通过；先 reopen_diagnosis 补证据",
+                "composite_suspected",
+                f"{names} 同时成立，需医生鉴别；不要继续出方",
             )
+
+        enough, _ = sufficiency(current, deps)
+        if not enough:
+            top = snap.top if isinstance(snap, DiagnosisSnapshot) else None
+            gap = (
+                "尚无任何证型达到 confirmed"
+                if top is None
+                else f"{top.name} 还缺 "
+                + ("不可补全的判据项" if top.need is None else f"{top.need} 项判据")
+            )
+            raise ToolError("insufficient_evidence", f"{gap}；先 diagnose 追问补证据")
 
         after = service.run_formulas(current)
         result = after.formulas

@@ -106,9 +106,9 @@ def _diagnosis_lines(state: InferenceState, deps) -> list[str]:
     for cand in snap.candidates[:3]:
         if cand.tier == "excluded":
             continue
+        gap = "判据缺原子，无法补全" if cand.need is None else f"缺 {cand.need} 项"
         lines.append(
-            f"{cand.name}（{cand.tier}，得分 {cand.score:.2f}，"
-            f"主症 {cand.m} 次症 {cand.s}）"
+            f"{cand.name}（{cand.tier}，{gap}，主症 {cand.m} 次症 {cand.s}）"
         )
     out = ["候选证型：" + ("；".join(lines) if lines else "无（现有症状对不上知识库任何证型）")]
     enough, confirmed = sufficiency(state, deps)
@@ -136,9 +136,10 @@ def _diagnosis_lines(state: InferenceState, deps) -> list[str]:
         out.append("待补：" + "；".join(top.missing_for_confirm))
     if snap.composite is not None:
         hint = snap.composite
+        names = "、".join(hint.names) or "多个证型"
         out.append(
-            f"兼证提示：{hint.primary_name} 与 {hint.secondary_name} 得分接近"
-            f"（差 {hint.gap:.2f}），可问：{'；'.join(hint.discriminators[:3]) or '无区分项'}"
+            f"复合提示：{names} 同时成立，不出方，需医生鉴别；"
+            f"可参考的鉴别项：{'；'.join(hint.discriminators[:3]) or '无（判据完全重叠，请医生人工判断）'}"
         )
     return out
 

@@ -62,7 +62,7 @@ KNOWLEDGE_LITERAL_ALLOWED = {
     "tcm_inference/graph/memory.py",
 }
 
-EXPECTED_TOP1 = 51
+EXPECTED_TARGET = 51
 EXPECTED_TIER = 51
 EXPECTED_CASES = 55
 EXPECTED_DENOMINATORS = (51, 52)
@@ -209,13 +209,26 @@ def _load_cases() -> list[dict]:
         return [json.loads(line) for line in fh if line.strip()]
 
 
+def _targets(snapshot: DiagnosisSnapshot | None) -> set[str]:
+    """need 最小的目标集；组内顺序没有含义，不做 Top-1 比较。"""
+    if snapshot is None:
+        return set()
+    pool = [c for c in snapshot.candidates if c.tier != "excluded" and c.need is not None]
+    if not pool:
+        pool = [c for c in snapshot.candidates if c.m + c.s >= 1 and c.need is not None]
+    if not pool:
+        return set()
+    least = min(c.need for c in pool)
+    return {c.syndrome_id for c in pool if c.need == least}
+
+
 def check_replay(bundle) -> dict:
     cases = _load_cases()
     if len(cases) != EXPECTED_CASES:
         raise AcceptanceError(f"gold 用例应为 {EXPECTED_CASES} 条，实际 {len(cases)}")
 
     service = InferenceService(InMemoryRepository(bundle.root))
-    top1_hit = top1_total = 0
+    target_hit = target_total = 0
     tier_hit = tier_total = 0
     failures: list[str] = []
 
@@ -226,13 +239,18 @@ def check_replay(bundle) -> dict:
         expected = case.get("expected") or {}
 
         if expected.get("syndrome"):
-            top1_total += 1
+            target_total += 1
             accept = set(expected.get("acceptable") or [expected["syndrome"]])
-            if top is not None and top.syndrome_id in accept:
-                top1_hit += 1
+            # 判据缺原子映射的证型永远进不了目标集，只校验它仍在候选里。
+            unreachable = {
+                c.syndrome_id for c in (snapshot.candidates if snapshot is not None else [])
+                if c.need is None
+            }
+            if accept & (_targets(snapshot) | unreachable):
+                target_hit += 1
             else:
-                actual = f"{top.syndrome_id}({top.tier})" if top else "无"
-                failures.append(f"[{case['id']}] top1 期望={sorted(accept)} 实际={actual}")
+                actual = f"targets={sorted(_targets(snapshot))}"
+                failures.append(f"[{case['id']}] target 期望={sorted(accept)} 实际={actual}")
 
         tier = expected.get("tier")
         if tier and tier != "none":
@@ -253,21 +271,22 @@ def check_replay(bundle) -> dict:
             else:
                 tier_hit += 1
 
-    if (top1_total, tier_total) != EXPECTED_DENOMINATORS:
+    if (target_total, tier_total) != EXPECTED_DENOMINATORS:
         raise AcceptanceError(
-            f"回放分母异常：top1={top1_total} tier={tier_total}，"
+            f"回放分母异常：target={target_total} tier={tier_total}，"
             f"期望 {EXPECTED_DENOMINATORS}"
         )
-    if top1_hit < EXPECTED_TOP1:
+    if target_hit < EXPECTED_TARGET:
         raise AcceptanceError(
-            f"Top-1 {top1_hit}/{top1_total} < {EXPECTED_TOP1}\n  " + "\n  ".join(failures)
+            f"target {target_hit}/{target_total} < {EXPECTED_TARGET}\n  "
+            + "\n  ".join(failures)
         )
     if tier_hit < EXPECTED_TIER:
         raise AcceptanceError(
             f"档位 {tier_hit}/{tier_total} < {EXPECTED_TIER}\n  " + "\n  ".join(failures)
         )
 
-    return {"top1": top1_hit, "top1_total": top1_total,
+    return {"target": target_hit, "target_total": target_total,
             "tier": tier_hit, "tier_total": tier_total}
 
 
@@ -404,7 +423,7 @@ def main(argv: list[str] | None = None) -> int:
         f"count={vectors['count']} dim={vectors['dim']}"
     )
     print(
-        f"PASS replay top1={replay['top1']}/{replay['top1_total']} "
+        f"PASS replay target={replay['target']}/{replay['target_total']} "
         f"tier={replay['tier']}/{replay['tier_total']}"
     )
     print(

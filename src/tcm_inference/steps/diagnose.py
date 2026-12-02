@@ -1,10 +1,10 @@
 """证型推断（档位辨证）。
 
-逐字保留原型 ``agent/diagnose.py`` 的判据与打分规则：
+逐字保留原型 ``agent/diagnose.py`` 的判据与档位规则：
 
-- 归一口径：主症按 2 项、次症按 5 项归一后截顶 1.0；
 - 档位：confirmed（主症≥min_primary 且 次症≥min_secondary）/
   suspected（(m+s)≥2 且至少一项达门槛）/ excluded；
+- ``need``：还差几项判据才能 confirmed，排序按它升序；
 - 判据项 ``alternatives`` 之间取或，组内原子取或；``match == "any"`` 时
   命中其一即满足（如「舌淡或红」）；无 ``alternatives`` 的项不计分；
 - 按原子去重后计数，避免同一临床事实被算成两项；
@@ -22,14 +22,9 @@ from ..graph.repository import KnowledgeRepository
 from ..text.types import SymptomHit
 from .base import Deps, StepNotReady, symptom_hits
 
-# 档内排序权重
-W_PRIMARY = 0.40
-W_SECONDARY = 0.35
-W_TONGUE_PULSE = 0.25
-# 舌与脉同时来自多模态时的排序加成（不对外称置信度）
-MULTIMODAL_BONUS = 0.10
-# 复合证判定阈值
-COMPOSITE_GAP = 0.10
+# 门槛默认值：证型可用 gate 覆盖。
+DEFAULT_MIN_PRIMARY = 2
+DEFAULT_MIN_SECONDARY = 2
 
 # 多模态客观证据来源。兼容原型的 ``tongue`` / ``pulse`` 与新契约的
 # ``tongue_model`` / ``pulse_device``。
@@ -37,8 +32,6 @@ OBJECTIVE_SOURCES = ("tongue", "pulse", "tongue_model", "pulse_device")
 # 患者主动提供的证据来源：限制不在模型识别能力，不打 recognition_cap。
 SELF_REPORTED_SOURCES = ("text", "click")
 
-PRIMARY_REF = 2.0
-SECONDARY_REF = 5.0
 
 
 def _hits_by_atom(hits: list[SymptomHit]) -> dict[str, list[SymptomHit]]:
@@ -165,14 +158,14 @@ def diagnose(
     repo: KnowledgeRepository,
     profile: object | None = None,
 ) -> DiagnosisSnapshot:
-    """返回按档位与得分排序的证型候选快照（含 excluded）。
+    """返回按 need 升序的证型候选快照（含 excluded）。
 
     ``profile`` 预留给后续步骤（人口学修正），当前判据不依赖它。
     """
     del profile  # 当前原型判据不使用人口学信息
     by_atom = _hits_by_atom(hits)
     groups = repo.atom_groups
-    rows: list[tuple[Candidate, bool]] = []
+    rows: list[Candidate] = []
 
     for syn in repo.syndromes():
         evidence: list[EvidenceItem] = []
@@ -235,8 +228,8 @@ def diagnose(
         # 判据门槛默认「主症≥2 且 次症≥2」；极少数证型原文只列 1 项主症，
         # 可在证型上用 gate 覆盖，并必须在 note 里说明这是结构适配而非放宽判据。
         gate = syn.get("gate") or {}
-        min_p = gate.get("min_primary", 2)
-        min_s = gate.get("min_secondary", 2)
+        min_p = gate.get("min_primary", DEFAULT_MIN_PRIMARY)
+        min_s = gate.get("min_secondary", DEFAULT_MIN_SECONDARY)
 
         # 疑似还需要「至少两项证据」：单凭一个「胃脘痞满」就成候选会挤占 top3。
         if m >= min_p and s >= min_s:
@@ -246,69 +239,53 @@ def diagnose(
         else:
             tier = "excluded"
 
-        # 靠放宽主症门槛进的档，排序时让位于达标门槛正常的候选。
-        gate_relaxed = bool(gate) and m < 2
-
-        p_ratio = min(m / PRIMARY_REF, 1.0)
-        s_ratio = min(s / SECONDARY_REF, 1.0)
-        score = (
-            W_PRIMARY * p_ratio
-            + W_SECONDARY * s_ratio
-            + W_TONGUE_PULSE * t_ratio
+        # need = 还差几项判据才能 confirmed。有原子映射的判据项少于门槛时，
+        # 无论怎么补都到不了 confirmed，记 None 并排到最后、不参与追问。
+        reachable = len(primary_items) >= min_p and len(secondary_items) >= min_s
+        need = (
+            max(0, min_p - m) + max(0, min_s - s) if reachable else None
         )
-
-        # 多模态加成：舌色与脉象同时来自多模态
-        color_atoms = set(tongue["color"].get("atoms") or [])
-        pulse_atoms = set(syn["pulse"].get("atoms") or [])
-        has_tongue_model = any(
-            a in color_atoms for a in by_atom
-            if any(_is_objective(h) for h in by_atom[a])
-        )
-        has_pulse_model = any(
-            a in pulse_atoms for a in by_atom
-            if any(_is_objective(h) for h in by_atom[a])
-        )
-        if has_tongue_model and has_pulse_model:
-            score += MULTIMODAL_BONUS
 
         missing_for_confirm: list[str] = []
         # excluded 也给追问建议：否则用户只知道"判不出来"，不知道该补什么。
         if tier != "confirmed":
             miss_p = [e.text for e in primary_items if not e.satisfied]
             miss_s = [e.text for e in secondary_items if not e.satisfied]
-            if m < min_p:
-                need = min_p - m
+            lack_p = max(0, min_p - m)
+            lack_s = max(0, min_s - s)
+            if lack_p:
                 missing_for_confirm.append(
-                    f"主症缺 {need} 项：{'、'.join(miss_p[:need]) or '（无可用项）'}"
+                    f"主症缺 {lack_p} 项：{'、'.join(miss_p[:lack_p]) or '（无可用项）'}"
                 )
-            if s < min_s:
-                need = min_s - s
+            if lack_s:
                 missing_for_confirm.append(
-                    f"次症缺 {need} 项：{'、'.join(miss_s[:need]) or '（无可用项）'}"
+                    f"次症缺 {lack_s} 项：{'、'.join(miss_s[:lack_s]) or '（无可用项）'}"
                 )
 
-        rows.append((
-            Candidate(
-                syndrome_id=syn["id"],
-                name=syn["name"],
-                tier=tier,  # type: ignore[arg-type]
-                score=round(score, 4),
-                m=m,
-                s=s,
-                t_ratio=round(t_ratio, 4),
-                evidence=evidence,
-                missing_for_confirm=missing_for_confirm,
-            ),
-            gate_relaxed,
+        rows.append(Candidate(
+            syndrome_id=syn["id"],
+            name=syn["name"],
+            tier=tier,  # type: ignore[arg-type]
+            m=m,
+            s=s,
+            t_ratio=round(t_ratio, 4),
+            need=need,
+            min_primary=min_p,
+            min_secondary=min_s,
+            evidence=evidence,
+            missing_for_confirm=missing_for_confirm,
         ))
 
-    # 先按档位（confirmed > suspected > excluded）；档内「门槛正常的」优先于
-    # 「靠放宽门槛进来的」，再按得分降序。
+    # need 是主键：0 项缺口即 confirmed，跨档逆序在定义上不存在。
+    # tier 只用于同 need 时把 excluded 压在 suspected 之后；再按 id 稳定排序。
     tier_rank = {"confirmed": 0, "suspected": 1, "excluded": 2}
-    rows.sort(key=lambda r: (tier_rank[r[0].tier], r[1], -r[0].score))
-    candidates = [c for c, _ in rows]
+    rows.sort(key=lambda c: (
+        (1, 0) if c.need is None else (0, c.need),
+        tier_rank[c.tier],
+        c.syndrome_id,
+    ))
 
-    snapshot = DiagnosisSnapshot(candidates=candidates)
+    snapshot = DiagnosisSnapshot(candidates=rows)
     snapshot.composite = detect_composite(snapshot)
     return snapshot
 
@@ -316,7 +293,7 @@ def diagnose(
 def _missing_unique_to(a: Candidate, b: Candidate) -> list[str]:
     """只在 a 的判据里出现、且尚未满足、且有对应原子的项。
 
-    问这些才有鉴别力：答"是"只会抬高 a 的分数，不会同时抬高 b。
+    问这些才有鉴别力：答"是"只会抬高 a 的判据计数，不会同时抬高 b。
     """
     keys_b = {(e.text or "").strip() for e in b.evidence}
     out: list[str] = []
@@ -333,32 +310,28 @@ def _missing_unique_to(a: Candidate, b: Candidate) -> list[str]:
 
 
 def detect_composite(snapshot: DiagnosisSnapshot) -> CompositeHint | None:
-    """找出同时成立、得分接近且判据互斥的证型对。
+    """两个及以上证型同时成立时的提示，交医生人工鉴别。
 
-    判据互斥 = 至少存在一方独有、尚未满足的判据项：两者判据完全重叠时，
-    靠任何打分都分不出来，追问也无从下手，不构成可鉴别的兼证。
+    不再比较分数：``need == 0`` 的候选一律视为同时成立。``discriminators``
+    只列「一方独有且尚未满足」的判据项，供面板展示；系统不会据此自动追问。
     """
     confirmed = [c for c in snapshot.candidates if c.tier == "confirmed"]
+    if len(confirmed) < 2:
+        return None
+
+    discriminators: list[str] = []
     for i in range(len(confirmed)):
         for j in range(i + 1, len(confirmed)):
             a, b = confirmed[i], confirmed[j]
-            gap = abs(a.score - b.score)
-            if gap >= COMPOSITE_GAP:
-                continue
-            # 先问「挑战者」b 独有的项：答"是"才会把 b 抬过 a、翻转结论。
-            disc = _missing_unique_to(b, a) + _missing_unique_to(a, b)
-            if not disc:
-                continue
-            return CompositeHint(
-                primary_id=a.syndrome_id,
-                primary_name=a.name,
-                secondary_id=b.syndrome_id,
-                secondary_name=b.name,
-                gap=round(gap, 4),
-                tie=gap <= 1e-9,
-                discriminators=disc[:4],
-            )
-    return None
+            for text in _missing_unique_to(a, b) + _missing_unique_to(b, a):
+                if text not in discriminators:
+                    discriminators.append(text)
+
+    return CompositeHint(
+        syndrome_ids=[c.syndrome_id for c in confirmed],
+        names=[c.name for c in confirmed],
+        discriminators=discriminators[:6],
+    )
 
 
 # ---- 步骤包装：状态 -> 状态 ----

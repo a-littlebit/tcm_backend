@@ -14,16 +14,14 @@ from tcm_inference.domain.state import Stage
 
 
 def _diagnosed(**extra):
-    """已辨证且有 top：``sufficiency`` 对 confirmed 档直接放行，无需补证据。"""
+    """已辨证且唯一 confirmed：出方闸门放行，无需补证据。"""
     state = initial_state("s1")
-    snap = DiagnosisSnapshot(
-        top=Candidate(
-            syndrome_id="S-01", name="寒热错杂证", tier="confirmed", score=1.0,
-            m=1, s=0, t_ratio=0.0,
-        ),
-        candidates=[],
-        round=1,
+    cand = Candidate(
+        syndrome_id="S-01", name="寒热错杂证", tier="confirmed",
+        m=2, s=2, t_ratio=0.0, need=0,
+        min_primary=2, min_secondary=2,
     )
+    snap = DiagnosisSnapshot(top=cand, candidates=[cand])
     state["inference"] = state["inference"].model_copy(
         update={"stage": Stage.DIAGNOSED, "diagnosis": snap, **extra}
     )
@@ -132,3 +130,29 @@ def test_recommend_ancient_is_idempotent_and_survives_new_search(ancient_deps) -
         registry["search_ancient"].args_model(keywords="痞满"),
     )
     assert [h.name for h in searched.update["inference"].ancient_selected] == ["方-乙"]
+
+
+def test_recommend_formulas_rejects_composite(fake_deps) -> None:
+    """多证同时成立：不出方，返回 composite_suspected 让医生介入。"""
+    state = _diagnosed()
+    a = Candidate(
+        syndrome_id="S-01", name="寒热错杂证", tier="confirmed",
+        m=2, s=2, need=0,
+    )
+    b = Candidate(
+        syndrome_id="S-04", name="脾胃湿热证", tier="confirmed",
+        m=2, s=2, need=0,
+    )
+    state["inference"] = state["inference"].model_copy(
+        update={"diagnosis": DiagnosisSnapshot(top=a, candidates=[a, b])}
+    )
+
+    registry = build_registry(fake_deps)
+    out = run_tool(
+        registry["recommend_formulas"], state,
+        registry["recommend_formulas"].args_model(),
+    )
+
+    payload = json.loads(out.message)
+    assert not out.ok
+    assert payload["error"] == "composite_suspected"

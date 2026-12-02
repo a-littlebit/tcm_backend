@@ -1,12 +1,13 @@
-"""formulas：证据充分性闸门 + 安全校验后分首选/备选/被拦。
+"""formulas：唯一证型门槛 + 安全校验后分首选/备选/被拦。
 
-闸门常量与原型 ``agent/pipeline.py`` 完全一致：
+出方条件只有一条：**恰好一个证型达到 confirmed**。
 
-- ``MIN_CONFIRMED_ATOMS = 3``：至少 3 条确证原子（confidence ≥ 0.85）；
-- ``SUSPECTED_MIN_S = 1`` / ``SUSPECTED_STRONG_M = 3``：suspected 档出方
-  要么有次症，要么主症足够多，不接受「2 主症 + 0 次症」。
+- 0 个 confirmed：证据不足，转追问（出方前置检查直接拒绝）；
+- ≥2 个 confirmed：疑似复合，交医生鉴别，不出方；
+- 恰好 1 个：出方。
 
-判据本身不改，只在出方前加一道「确证证据」检查；不够就转追问，不抛错、不出方。
+原来的「确证原子 ≥3」「suspected 出方」等补充条件已删除：那些是为打分排序
+设计的，与按指南门槛推进的口径不一致。
 """
 
 from __future__ import annotations
@@ -17,14 +18,12 @@ from ..safety import check_formula
 from . import followup as followup_step
 from .base import Deps, FollowupRequest, FormulaItem, Result, StepNotReady, symptom_hits
 
-# 出方所需的最少「确证原子」数（confidence ≥ 0.85）。
-MIN_CONFIRMED_ATOMS = 3
-# suspected 档出方的补充条件：要么有次症（s≥1），要么主症足够多（m≥3）。
-SUSPECTED_MIN_S = 1
-SUSPECTED_STRONG_M = 3
-
 EVIDENCE_ORDER = {"Ⅰ级": 0, "Ⅱ级": 1, "Ⅲ级": 2, "专家共识": 3, "": 4}
 STRENGTH_ORDER = {"强推荐": 0, "弱推荐": 1, "": 2}
+
+
+def _confirmed(snap: DiagnosisSnapshot) -> list:
+    return [c for c in snap.candidates if c.tier == "confirmed"]
 
 
 def precheck(state: InferenceState, deps: Deps | None = None) -> None:
@@ -34,36 +33,27 @@ def precheck(state: InferenceState, deps: Deps | None = None) -> None:
     assert isinstance(snap, DiagnosisSnapshot)
     if snap.top is None:
         raise StepNotReady("no_top", "没有任何证型达到疑似，先追问补充证据")
+    if len(_confirmed(snap)) >= 2:
+        names = "、".join(c.name for c in _confirmed(snap))
+        raise StepNotReady(
+            "composite_suspected",
+            f"{names} 同时成立，需医生鉴别，暂不出方",
+        )
 
 
 def sufficiency(state: InferenceState, deps: Deps) -> tuple[bool, int]:
-    """返回 (是否充分, 确证原子数)。confirmed 档直接放行，suspected 走补充条件。
+    """返回 (是否充分, 确证原子数)。只有恰好一个 confirmed 才算充分。
 
-    这是出方的唯一闸门，``diagnose`` 与 ``recommend_formulas`` 共用同一口径：
-    没有 ``top`` 时一律不充分（上游还没走到能出方的地方）。
+    ``confirmed_atoms`` 仅用于面板显示「命中 N 项」，不再参与判断。
     """
     snap = state.diagnosis
     if not isinstance(snap, DiagnosisSnapshot) or snap.top is None:
         return False, 0
-    top = snap.top
 
     confirmed_atoms = {
         h.atom_id for h in symptom_hits(state, deps.repo) if h.is_confirmed
     }
-    if top.tier == "confirmed":
-        return True, len(confirmed_atoms)
-
-    strong_primary = any(
-        e.satisfied and set(e.satisfied_by) & confirmed_atoms
-        for e in top.evidence
-        if e.kind == "primary"
-    )
-    ok = (
-        len(confirmed_atoms) >= MIN_CONFIRMED_ATOMS
-        and strong_primary
-        and (top.s >= SUSPECTED_MIN_S or top.m >= SUSPECTED_STRONG_M)
-    )
-    return ok, len(confirmed_atoms)
+    return len(_confirmed(snap)) == 1, len(confirmed_atoms)
 
 
 def _guideline_formulas(deps: Deps, syndrome_id: str) -> list[dict]:
@@ -78,11 +68,7 @@ def _guideline_formulas(deps: Deps, syndrome_id: str) -> list[dict]:
     return rows
 
 
-def _as_insufficient(
-    state: InferenceState,
-    deps: Deps,
-    confirmed_count: int,
-) -> InferenceState:
+def _as_insufficient(state: InferenceState, deps: Deps) -> InferenceState:
     snap = state.diagnosis
     assert isinstance(snap, DiagnosisSnapshot)
     top = snap.top
@@ -90,10 +76,8 @@ def _as_insufficient(
 
     asked = followup_step.run(state, deps)
     request = asked.followup
-    warning = (
-        f"insufficient_evidence: 确证原子 {confirmed_count} 个，"
-        f"需 ≥{MIN_CONFIRMED_ATOMS} 且主症中至少 1 项为确证证据"
-    )
+    gap = "判据缺原子映射，无法补全" if top.need is None else f"还缺 {top.need} 项判据"
+    warning = f"insufficient_evidence: 尚无证型 confirmed，最近候选 {top.name} {gap}"
     result = Result(
         tier=top.tier,
         syndrome_id=top.syndrome_id,
@@ -115,9 +99,9 @@ def run(state: InferenceState, deps: Deps) -> InferenceState:
     top = snap.top
     assert top is not None
 
-    sufficient, confirmed_count = sufficiency(state, deps)
+    sufficient, _ = sufficiency(state, deps)
     if not sufficient:
-        return _as_insufficient(state, deps, confirmed_count)
+        return _as_insufficient(state, deps)
 
     active_atoms = state.active_ids()
     primary: list[FormulaItem] = []

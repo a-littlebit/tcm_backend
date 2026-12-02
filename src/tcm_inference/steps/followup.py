@@ -55,17 +55,14 @@ def _gap_items(cand: Candidate, items: list[EvidenceItem]) -> list[EvidenceItem]
     return primary + secondary
 
 
-def _spec_items(
-    items: list[EvidenceItem], other_atoms: set[str]
-) -> list[EvidenceItem]:
-    """只保留「其他目标都没有」的原子所在的判据项。"""
-    return [e for e in items if set(e.matched_atoms) - other_atoms]
+def _atom_coverage(candidates: list[Candidate]) -> dict[str, int]:
+    """每个原子被多少个「同 need 目标」引用（越少越有区分度）。
 
-
-def _atom_coverage(snapshot: DiagnosisSnapshot) -> dict[str, int]:
-    """每个原子被多少个证型的判据引用（越少越有区分度）。"""
+    只在目标集内统计：跨证型的全局稀有度会把话题引到目标之外，问到别人的
+    判据项时目标 need 不下降，多个 suspect 时真目标会被饿死。
+    """
     coverage: dict[str, int] = {}
-    for cand in snapshot.candidates:
+    for cand in candidates:
         seen: set[str] = set()
         for item in cand.evidence:
             for atom in item.matched_atoms:
@@ -75,17 +72,40 @@ def _atom_coverage(snapshot: DiagnosisSnapshot) -> dict[str, int]:
     return coverage
 
 
-def _rarest(items: list[EvidenceItem], coverage: dict[str, int]) -> str | None:
-    best: tuple[tuple[int, str], str] | None = None
-    for item in items:
-        text = (item.text or "").strip()
-        if not text:
+def _item_key(item: EvidenceItem, coverage: dict[str, int]) -> tuple[int, str]:
+    """判据项的排序键：项内最稀有原子的引用次数，再按 atom_id。"""
+    return min(
+        (coverage.get(atom, 1 << 30), atom) for atom in item.matched_atoms
+    )
+
+
+def _multi_target_questions(
+    per_target: dict[str, list[EvidenceItem]],
+    coverage: dict[str, int],
+    limit: int,
+) -> list[str]:
+    """每个目标按「原子在目标集内的稀缺度」排序，再轮转取项。
+
+    覆盖度为 1 的项就是「只属于这个目标」的特异项，天然排在最前；覆盖度更高时
+    退化为「相对不共享」的项。不能把所有目标混在一起取全局最稀有——那样会永远
+    不选某个目标的缺口，它的 need 一直不下降。
+    """
+    ranked = [
+        sorted(items, key=lambda e: _item_key(e, coverage))
+        for items in per_target.values()
+    ]
+    questions: list[str] = []
+    # 每轮每个目标只问 1 项：第二项往往是多目标共享项，不会加快收敛，
+    # 反而把别的证型一起推过门槛，抬高复合率。
+    for items in ranked:
+        if len(questions) >= limit:
+            break
+        if not items:
             continue
-        for atom in item.matched_atoms:
-            key = (coverage.get(atom, 1 << 30), atom)
-            if best is None or key < best[0]:
-                best = (key, text)
-    return best[1] if best is not None else None
+        text = (items[0].text or "").strip()
+        if text and text not in questions:
+            questions.append(text)
+    return questions
 
 
 def _questions_from_candidates(
@@ -107,33 +127,7 @@ def _questions_from_candidates(
         return [e.text for e in items][:limit]
 
     per_target = {c.syndrome_id: _missing_items(c, asked, denied) for c in targets}
-    specs: list[list[EvidenceItem]] = []
-    for cand in targets:
-        others: set[str] = set()
-        for sid, items in per_target.items():
-            if sid == cand.syndrome_id:
-                continue
-            for item in items:
-                others.update(item.matched_atoms)
-        specs.append(_spec_items(per_target[cand.syndrome_id], others))
-
-    questions: list[str] = []
-    if any(specs):
-        # 第一轮每个目标一项，第二轮再补第二项，直到名额用完。
-        depth = 0
-        while len(questions) < limit and any(depth < len(s) for s in specs):
-            for spec in specs:
-                if depth < len(spec) and len(questions) < limit:
-                    text = (spec[depth].text or "").strip()
-                    if text and text not in questions:
-                        questions.append(text)
-            depth += 1
-        return questions
-
-    # 所有目标都没有特异项：只能靠「被引用次数最少」的原子勉强区分。
-    pool = [item for items in per_target.values() for item in items]
-    rarest = _rarest(pool, coverage or {})
-    return [rarest] if rarest else []
+    return _multi_target_questions(per_target, coverage or {}, limit)
 
 
 def _previous(state: InferenceState) -> FollowupRequest | None:
@@ -190,7 +184,7 @@ def run(
                 limit=limit,
                 asked=asked_set,
                 denied=denied,
-                coverage=_atom_coverage(snap),
+                coverage=_atom_coverage(targets),
             )
         else:
             questions = [q for q in FALLBACK_QUESTIONS if q not in asked_set][:limit]

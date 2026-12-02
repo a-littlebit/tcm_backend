@@ -70,7 +70,9 @@ def test_multiple_targets_use_specific_items():
         ],
     )
 
-    questions = _questions_from_candidates([a, b])
+    questions = _questions_from_candidates(
+        [a, b], coverage={"X": 1, "Y": 1, "C": 2}
+    )
 
     assert "甲独有" in questions
     assert "乙独有" in questions
@@ -128,3 +130,27 @@ def test_composite_does_not_generate_questions():
 
     assert out.followup is not None
     assert out.followup.questions == ()
+
+
+def test_each_target_contributes_one_question():
+    """没有特异项的目标也要有机会：按目标各出一项，不能全局只取最稀有。"""
+    a = _cand(
+        "S-01", m=2, s=1, need=1,
+        evidence=[
+            _item("主症已满足", "P1", "primary", satisfied=True),
+            _item("共同项", "C"),
+        ],
+    )
+    b = _cand(
+        "S-02", m=2, s=1, need=1,
+        evidence=[
+            _item("主症已满足", "P2", "primary", satisfied=True),
+            _item("乙独有", "Y"),
+            _item("共同项", "C"),
+        ],
+    )
+
+    questions = _questions_from_candidates([a, b], coverage={"C": 2, "Y": 1})
+
+    assert "共同项" in questions      # S-01 只有共享项，也要轮得到
+    assert "乙独有" in questions      # S-02 的特异项优先

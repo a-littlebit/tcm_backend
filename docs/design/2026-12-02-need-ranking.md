@@ -31,6 +31,7 @@ need = max(0, min_primary − m) + max(0, min_secondary − s)
 **不可达**：若某证型「有原子映射的判据项数」少于门槛，则永远补不到
 `confirmed`。这类候选 `need = None`，排在最后，不参与追问。
 当前只有 S-09（次症 2 项中 1 项无原子映射，`min_secondary=2`）。
+可达性按判据项数估算，不展开跨类原子去重——宁可判为可达，也不误判为不可达。
 
 ## 3. 数据结构
 
@@ -69,7 +70,11 @@ class CompositeHint(BaseModel):
 ## 4. 排序
 
 ```python
-key = (need is None, need or 0, tier_rank, syndrome_id)
+key = (
+    (1, 0) if need is None else (0, need),
+    tier_rank[candidate.tier],
+    candidate.syndrome_id,
+)
 tier_rank = {"confirmed": 0, "suspected": 1, "excluded": 2}
 ```
 
@@ -77,6 +82,7 @@ tier_rank = {"confirmed": 0, "suspected": 1, "excluded": 2}
 - `tier_rank` 只用于同 `need` 时把 `excluded` 压在 `suspected` 之后。
 - 同 `need` 同档按 `syndrome_id` 字典序：稳定、唯一，证型名可能重复。
 - 删除原 `gate_relaxed` 排序因子（S-09 已由「不可达」覆盖）。
+- 多证成立时排序照常执行，只为保证输出可复现；**该顺序不代表主次**，面板全部展示。
 
 `top` 仍定义为第一个非 `excluded` 的候选。
 
@@ -86,20 +92,23 @@ tier_rank = {"confirmed": 0, "suspected": 1, "excluded": 2}
 |---:|---|
 | 0 | 追问，不出方 |
 | 1 | 出方 |
-| ≥2 | 疑似复合，不出方 |
+| ≥2 | 疑似复合：不出方、**不生成追问**，停在 `DIAGNOSED` 等医生介入 |
 
 - `sufficiency()` 改为 `len(confirmed) == 1`；删除 `suspected` 出方分支与
   `MIN_CONFIRMED_ATOMS` / `SUSPECTED_MIN_S` / `SUSPECTED_STRONG_M` 三个阈值常量。
   `confirmed_atoms` 计数保留，仅用于面板显示「命中 N 项」。
 - `formulas.precheck` 在多证成立时抛 `StepNotReady("composite_suspected", ...)`。
-- `recommend_formulas` 工具返回 `composite_suspected` 错误信封，提示先问鉴别项。
-- `diagnose` 工具在复合时不自动进入「证据不足」文案，改为「多个证型同时成立，转鉴别追问」。
+- `recommend_formulas` 工具返回 `composite_suspected` 错误信封，提示「多证同时成立，需医生鉴别」。
+- `diagnose` 工具在复合时**不调用 `run_followup`**：阶段保持 `DIAGNOSED`，
+  摘要写明「多个证型同时成立，不出方，需医生介入」，并返回 `composite` 供面板展示。
 
 ## 6. 追问生成
 
 替换现有「top3 共享缺失项」逻辑，改为：
 
-1. 目标集 = 非 `excluded` 且 `need` 非 `None` 的候选中，`need` 最小的那些。
+1. 只在 **0 个 `confirmed`** 时调用。目标集 = 非 `excluded`、`need` 非 `None`
+   的候选中，`need` 最小的那些（此时必然 `need ≥ 1`）。
+   **复合（≥2 个 `confirmed`）不进入本流程**：不生成追问，等医生介入。
 2. **单目标**：返回它自己未满足、且有原子映射的判据项（主症优先，最多 5 条）。
 3. **多目标**：对每个目标计算特异原子集
 
@@ -110,17 +119,19 @@ tier_rank = {"confirmed": 0, "suspected": 1, "excluded": 2}
    非空则输出命中 `spec_i` 的判据文本；多个目标各自输出，去重。
 4. **全部特异集为空**：从缺失原子并集中选「被证型判据引用次数最少」的原子
    （同次数按 `atom_id`），只输出该原子对应的判据文本。
-5. 复合（≥2 confirmed）时：追问项直接取 `CompositeHint.discriminators`；
-   为空则不生成问题，由前端提示「判据完全重叠，请医生人工判断」。
-6. 沿用 `asked` / `denied` 过滤与 `MAX_QUESTIONS = 5`；没有可用目标时退回
+5. 沿用 `asked` / `denied` 过滤与 `MAX_QUESTIONS = 5`；没有可用目标时退回
    现有 `FALLBACK_QUESTIONS`。
+
+`Candidate.missing_for_confirm` 仍表示「该候选自己的缺口」，供面板与提示词
+展示；追问选哪几条由上面的目标集决定，两者不再共用同一段拼接逻辑。
 
 ## 7. 视图与前端
 
 - `DiagnosisView.top` / `candidates` 增加 `need`；`composite` 改为新结构。
 - `DiagnosisTab`：
   - 候选行由「疑似 · 0.42」改为「疑似 · 缺 2 项」；`need=0` 显示「证据齐备」；
-  - 复合块显示「疑似复合证型：A、B；暂不出方」，并列出可鉴别的判据项；
+  - 复合块显示「疑似复合证型：A、B；需医生介入，暂不出方」，并列出可鉴别的判据项；
+    该状态下不提供追问入口；
   - `discriminators` 为空时显示「两证判据完全重叠，追问无法区分」。
 - `FormulaTab`：复合时显示「待鉴别，暂不出方」，不再显示「还没有方剂结论」。
   数据由 `InferencePanel` 从 `snapshot.diagnosis.composite` 透传，`FormulaTab`
@@ -136,7 +147,9 @@ tier_rank = {"confirmed": 0, "suspected": 1, "excluded": 2}
 - 不可达证型（S-09）的 `need` 为 `None`，且不进入追问目标集。
 - 追问三态：单目标返回自身缺口；多目标返回各自特异集；全无特异项时回退到
   被引用次数最少的原子。
-- ≥2 `confirmed`：`sufficiency` 为假、工具返回 `composite_suspected`、阶段不进入 `FORMULATED`。
+- ≥2 `confirmed`：`sufficiency` 为假、工具返回 `composite_suspected`、
+  阶段停在 `DIAGNOSED`（既不进入 `FORMULATED`，也不进入 `AWAITING_FOLLOWUP`）、
+  `followup` 为空。
 - 恰好 1 个 `confirmed`：正常出方。
 - 旧 `CompositeHint`（含 `primary_id`/`gap`）能反序列化。
 
@@ -155,5 +168,5 @@ tier_rank = {"confirmed": 0, "suspected": 1, "excluded": 2}
 ## 10. 非目标
 
 - 不新增实验、指标或评测集。
-- 不为复合证型设计排序或置信度：多证成立时每个都需要医生判别。
+- 不为复合证型设计排序、置信度或自动追问：多证成立时每个都需要医生判别。
 - 不调 `need` 之外的任何阈值（`min_primary` / `min_secondary` 仍是指南值）。

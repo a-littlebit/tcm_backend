@@ -209,6 +209,15 @@ def _diagnosis(state: AgentState, deps: Any) -> DiagnosisView:
                 "name": cand.name,
                 "tier": cand.tier,
                 "need": cand.need,
+                "m": cand.m,
+                "s": cand.s,
+                "min_primary": cand.min_primary,
+                "min_secondary": cand.min_secondary,
+                # 已满足的主症/次症判据文本，只展示名称，不透出 atom_id。
+                "hits": [
+                    item.text for item in cand.evidence
+                    if item.satisfied and item.kind in ("primary", "secondary")
+                ],
             }
             for cand in snap.candidates[:3]
         ],

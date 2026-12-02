@@ -24,13 +24,13 @@ def _candidate(matched: list[str]) -> Candidate:
 
 def test_all_denied_is_skipped():
     q = _questions_from_candidates([_candidate(["L1-S001", "L1-S002"])],
-                                   denied={"L1-S001", "L1-S002"})
+                                   unavailable={"L1-S001", "L1-S002"})
     assert QUESTION not in q
 
 
 def test_partial_denied_keeps_question():
     q = _questions_from_candidates([_candidate(["L1-S001", "L1-S002"])],
-                                   denied={"L1-S001"})
+                                   unavailable={"L1-S001"})
     assert QUESTION in q
 
 
@@ -38,6 +38,14 @@ def test_asked_but_unanswered_can_be_asked_again():
     # asked 只看上一轮是刻意行为，确保没有偷偷引入 asked_history（A12 不修）
     q = _questions_from_candidates([_candidate(["L1-S001"])], asked=set())
     assert QUESTION in q
+
+
+def test_removed_atom_is_also_unavailable():
+    """撤回（removed_*）与否认同义：只剩它时不再问。"""
+    q = _questions_from_candidates(
+        [_candidate(["L1-S001"])], unavailable={"L1-S001"}
+    )
+    assert QUESTION not in q
 
 
 def test_run_passes_denied_from_state(fake_deps):

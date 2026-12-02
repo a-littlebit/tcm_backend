@@ -180,6 +180,15 @@ Agent 只能看到当前阶段绑定的工具（`tcm_agent.state.STAGE_TOOLS`）
 `composite_suspected`，提示交医生鉴别。判定与追问问的都是 `need`（还差几项判据），
 `need=0` 即 `confirmed`。
 
+追问与否认：
+
+- 每轮最多覆盖 `MAX_QUESTIONS`（5）个 need 最小的证型，每个证型 1 项；目标数超过 5 时
+  按轮次轮转起点，不会固定饿死 `syndrome_id` 靠后的目标。
+- 已否认（`denied_by_agent`）与已撤回（`removed_*`）的原子不再进入 `questions[].atom_ids`；
+  一项判据只剩这类原子时直接跳过。
+- `add_symptoms` 不会把已否认的原子重新写回：命中时返回 `denied` 列表并在摘要提示
+  「如属误判请医生在面板改判」。医生改判走面板接口，不经过该工具。
+
 ## 1. 发一句话，收事件流
 
 ```bash

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from tcm_inference.domain.result import Candidate, DiagnosisSnapshot, EvidenceItem
 from tcm_inference.domain.state import InferenceState
+from tcm_inference.steps.base import FollowupRequest
 from tcm_inference.steps.followup import _questions_from_candidates, run
 
 
@@ -154,3 +155,18 @@ def test_each_target_contributes_one_question():
 
     assert "共同项" in questions      # S-01 只有共享项，也要轮得到
     assert "乙独有" in questions      # S-02 的特异项优先
+
+
+def test_targets_rotate_when_more_than_limit():
+    """目标数超过每轮名额时按轮次轮转，不能固定从 id 最小的开始。"""
+    a = _cand("S-01", m=2, s=1, need=1, evidence=[_item("甲项", "A")])
+    b = _cand("S-02", m=2, s=1, need=1, evidence=[_item("乙项", "B")])
+    c = _cand("S-03", m=2, s=1, need=1, evidence=[_item("丙项", "C")])
+    state = InferenceState(session_id="t").model_copy(update={
+        "diagnosis": DiagnosisSnapshot(candidates=[a, b, c]),
+        "followup": FollowupRequest(questions=(), round=1),
+    })
+
+    out = run(state, object(), limit=1)  # type: ignore[arg-type]
+
+    assert list(out.followup.questions) == ["乙项"]

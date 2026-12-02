@@ -4,11 +4,12 @@
 
 - 只在「0 个 confirmed」时调用；唯一或复合 confirmed 都不追问。
 - 目标集 = 非 excluded、``need`` 非 None 的候选中 ``need`` 最小者。
-- 单目标：问它自己的缺口，主症缺口与次症缺口分别取够，正好 ``need`` 项。
-- 多目标：各自算「特异原子集」= 自己的缺失原子 − 其余目标缺失原子的并集；
-  先每个目标问一项，再按名额补第二项。
-- 全部没有特异项：从缺失原子里选「被证型判据引用次数最少」的那一个。
-- 沿用 ``asked`` / ``denied`` 过滤；没有可用候选时退回通用问卷。
+- 单目标：主症缺口、次症缺口分别取够，正好 ``need`` 项。
+- 多目标：每个目标按「原子在目标集内的稀缺度」排序，各出第一项；覆盖度 1
+  即「只属于这个目标」的特异项。
+- 已否认（``denied_by_agent``）与已撤回（``removed_*``）的原子不再作为可选项；
+  一项判据只剩这类原子时跳过。
+- 目标数超过每轮名额时按轮次轮转起点，避免固定饿死 ``syndrome_id`` 靠后的目标。
 """
 
 from __future__ import annotations
@@ -27,7 +28,8 @@ FALLBACK_QUESTIONS = (
 )
 
 
-def _eligible(item: EvidenceItem, asked: set[str], denied: set[str]) -> bool:
+def _eligible(item: EvidenceItem, asked: set[str], unavailable: set[str]) -> bool:
+    """``unavailable`` = 已否认或已撤回的原子：只剩它们时这项问不出来。"""
     if item.satisfied or item.kind not in ("primary", "secondary"):
         return False
     text = (item.text or "").strip()
@@ -35,15 +37,15 @@ def _eligible(item: EvidenceItem, asked: set[str], denied: set[str]) -> bool:
         return False
     if text in asked:
         return False
-    if all(atom in denied for atom in item.matched_atoms):
+    if all(atom in unavailable for atom in item.matched_atoms):
         return False
     return True
 
 
 def _missing_items(
-    cand: Candidate, asked: set[str], denied: set[str]
+    cand: Candidate, asked: set[str], unavailable: set[str]
 ) -> list[EvidenceItem]:
-    return [e for e in cand.evidence if _eligible(e, asked, denied)]
+    return [e for e in cand.evidence if _eligible(e, asked, unavailable)]
 
 
 def _gap_items(cand: Candidate, items: list[EvidenceItem]) -> list[EvidenceItem]:
@@ -112,21 +114,23 @@ def _questions_from_candidates(
     candidates: list[Candidate],
     limit: int = MAX_QUESTIONS,
     asked: set[str] | None = None,
-    denied: set[str] | None = None,
+    unavailable: set[str] | None = None,
     coverage: dict[str, int] | None = None,
 ) -> list[str]:
     """目标集必须已经是「need 相同且最小」的那批候选。"""
     asked = asked or set()
-    denied = denied or set()
+    unavailable = unavailable or set()
     targets = list(candidates)
     if not targets:
         return []
 
     if len(targets) == 1:
-        items = _gap_items(targets[0], _missing_items(targets[0], asked, denied))
+        items = _gap_items(targets[0], _missing_items(targets[0], asked, unavailable))
         return [e.text for e in items][:limit]
 
-    per_target = {c.syndrome_id: _missing_items(c, asked, denied) for c in targets}
+    per_target = {
+        c.syndrome_id: _missing_items(c, asked, unavailable) for c in targets
+    }
     return _multi_target_questions(per_target, coverage or {}, limit)
 
 
@@ -159,8 +163,9 @@ def run(
     asked_set = set(asked or ())
     if prev is not None:
         asked_set.update(prev.questions)
-    denied = {
-        aid for aid, ev in state.evidence.items() if ev.status == "denied_by_agent"
+    # 否认与撤回都不再作为可选项：只剩这些原子的判据问不出来。
+    unavailable = {
+        aid for aid, ev in state.evidence.items() if ev.status != "active"
     }
 
     questions: list[str] = []
@@ -179,11 +184,15 @@ def run(
         if pool:
             least = min(c.need for c in pool)  # type: ignore[type-var]
             targets = [c for c in pool if c.need == least]
+            # 目标数超过每轮名额时轮转起点，避免固定饿死 syndrome_id 靠后的目标。
+            if prev is not None and len(targets) > limit:
+                offset = prev.round % len(targets)
+                targets = targets[offset:] + targets[:offset]
             questions = _questions_from_candidates(
                 targets,
                 limit=limit,
                 asked=asked_set,
-                denied=denied,
+                unavailable=unavailable,
                 coverage=_atom_coverage(targets),
             )
         else:

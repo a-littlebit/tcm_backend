@@ -226,19 +226,31 @@ def _followup(state: AgentState) -> FollowupView:
     if not isinstance(request, FollowupRequest):
         return FollowupView()
 
-    # 问题文本 → 对应原子：面板点一下就知道问的是哪几项
+    # 问题文本 → 对应原子：面板点一下就知道问的是哪几项。
+    # 同一判据文本可能出现在多个证型里，取并集，再剔除已否认/已撤回的原子，
+    # 否则 Agent 会把患者明确否认过的原子重新写回 active。
     by_text: dict[str, list[str]] = {}
     snap = inference.diagnosis
     if isinstance(snap, DiagnosisSnapshot):
         for cand in snap.candidates:
             for item in cand.evidence:
-                by_text.setdefault(item.text.strip(), item.matched_atoms)
+                key = item.text.strip()
+                bucket = by_text.setdefault(key, [])
+                for atom in item.matched_atoms:
+                    if atom not in bucket:
+                        bucket.append(atom)
+    unavailable = {
+        aid for aid, ev in inference.evidence.items() if ev.status != "active"
+    }
 
     questions = [
         {
             "id": f"q{index}",
             "text": text,
-            "atom_ids": by_text.get(text.strip(), []),
+            "atom_ids": [
+                atom for atom in by_text.get(text.strip(), [])
+                if atom not in unavailable
+            ],
         }
         for index, text in enumerate(request.questions, 1)
     ]

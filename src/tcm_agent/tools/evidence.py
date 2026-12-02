@@ -97,6 +97,10 @@ def _merge_one(
     atom_id = resolve_atom(repo, None, item.name)
 
     existing = state.evidence.get(atom_id)
+    if existing is not None and existing.status == "denied_by_agent":
+        # 患者明确否认过：Agent 不能靠重新录入把它翻回 active。
+        # 医生改判走面板接口（不经过本工具）。
+        return state, "denied", atom_id
     if existing is not None and existing.active and existing.source != "agent":
         # 医生点选 / 舌象 / 脉象：Agent 只能建议，不能覆盖
         return state, "skipped", atom_id
@@ -148,14 +152,24 @@ def build_add(deps: Deps) -> ToolSpec:
         current = state["inference"]
         added: list[str] = []
         skipped: list[str] = []
+        denied: list[str] = []
         for item in args.items:
             current, mark, key = _merge_one(current, deps.repo, item, turn)
-            (added if mark == "added" else skipped).append(key)
+            if mark == "added":
+                added.append(key)
+            elif mark == "denied":
+                denied.append(key)
+            else:
+                skipped.append(key)
 
         flagged = redflag_step.run(current, deps, current.profile)  # 每次证据变更都跑红旗
         halted = flagged.stage == Stage.HALTED
 
         parts = [f"录入 {len(added)} 项"]
+        if denied:
+            parts.append(
+                f"患者已否认，未写入 {len(denied)} 项（如属误判，请医生在面板改判）"
+            )
         if skipped:
             parts.append(f"已存在（非 Agent 来源，未覆盖）{len(skipped)} 项")
         if halted:
@@ -168,6 +182,7 @@ def build_add(deps: Deps) -> ToolSpec:
             "，".join(parts),
             added=added,
             skipped=skipped,
+            denied=denied,
             halted=halted,
             red_flags=[hit.text for hit in flagged.red_flags],
             **({"suggested_atoms": suggested} if suggested else {}),

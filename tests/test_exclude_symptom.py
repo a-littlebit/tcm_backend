@@ -1,4 +1,6 @@
-"""exclude_symptom：精确匹配、留痕、不参与辨证、翻供可覆盖。"""
+"""exclude_symptom：精确匹配、留痕、不参与辨证、Agent 不可翻供。"""
+import json
+
 import pytest
 
 from tcm_agent.tools.base import ToolError
@@ -39,7 +41,8 @@ def test_exclude_rejects_unknown_name(fake_deps):
     assert exc.value.code == "unknown_atom"
 
 
-def test_denied_is_overridden_by_add_symptoms(fake_deps):
+def test_denied_is_not_overridden_by_add_symptoms(fake_deps):
+    """患者否认后，Agent 不能靠重新录入把它翻回 active；改判走医生面板。"""
     out = build_exclude(fake_deps).handler(_state(), ExcludeSymptomArgs(**{
         "items": [{"name": "胃脘隐痛", "raw": "没有胃胀"}],
         "reason": "患者否认",
@@ -49,7 +52,8 @@ def test_denied_is_overridden_by_add_symptoms(fake_deps):
         "items": [{"name": "胃脘隐痛", "raw": "其实有"}],
     }))
     ev = add.update["inference"].evidence["L1-S001"]
-    assert ev.status == "active"
+    assert ev.status == "denied_by_agent"
+    assert json.loads(add.message)["data"]["denied"] == ["L1-S001"]
 
 
 def test_denied_raw_is_still_scanned_by_red_flags():

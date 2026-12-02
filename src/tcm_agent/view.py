@@ -213,13 +213,23 @@ def _diagnosis(state: AgentState, deps: Any) -> DiagnosisView:
                 "s": cand.s,
                 "min_primary": cand.min_primary,
                 "min_secondary": cand.min_secondary,
-                # 已满足的主症/次症判据文本，只展示名称，不透出 atom_id。
+                # 只展示判据名称，不透出 atom_id。
                 "hits": [
                     item.text for item in cand.evidence
                     if item.satisfied and item.kind in ("primary", "secondary")
                 ],
+                "misses": [
+                    item.text for item in cand.evidence
+                    if not item.satisfied and not item.blocked
+                    and item.kind in ("primary", "secondary")
+                ],
+                "blocked": [
+                    item.text for item in cand.evidence
+                    if item.blocked and item.kind in ("primary", "secondary")
+                ],
             }
-            for cand in snap.candidates[:3]
+            # 已确认的证型已经在顶部展示，候选列表只留未确认的。
+            for cand in [c for c in snap.candidates if c.tier != "confirmed"][:3]
         ],
         sufficiency="sufficient" if enough else "insufficient",
         confirmed_atoms=confirmed,

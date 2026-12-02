@@ -96,7 +96,7 @@ uv run pytest          # conda 环境下对应 python -m pytest
 当前基线：
 
 - 后端 **501 passed / 5 skipped**；
-- 55 例 gold：Top-1 **51/51**，档位 **51/52**；
+- 55 例 gold：期望证型在最小 need 集合 **51/51**，档位 **51/52**；
 - `scripts/acceptance.py` 检查五项：发布包完整性、图元数据与计数、向量版本、gold 回放、`src/` 不直读 `knowledge/`。
 
 ## 目录结构
